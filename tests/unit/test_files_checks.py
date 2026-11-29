@@ -521,6 +521,20 @@ def test_check_csv_malformed_csv_error(tmp_path: Path):
 
     assert not report["is_check_passed"]
     assert report["load_csv"] is False
+    assert report["line_number"] == 2
+    assert report["message"] == "Error parsing the CSV file. Unexpected format on line 2."
+
+
+def test_check_csv_malformed_csv_error_subsequent_row(tmp_path: Path):
+    file = tmp_path / "malformed_nul_line3.csv"
+    file.write_bytes(b"col1,col2\nval1,val2\n\x00val3,val4\n")
+
+    report = check_file(file, purpose="eval")
+
+    assert not report["is_check_passed"]
+    assert report["load_csv"] is False
+    assert report["line_number"] == 3
+    assert report["message"] == "Error parsing the CSV file. Unexpected format on line 3."
 
 
 def test_check_csv_malformed_header_csv_error(tmp_path: Path):

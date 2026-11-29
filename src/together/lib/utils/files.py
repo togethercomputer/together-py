@@ -285,18 +285,21 @@ def _check_csv(
             )
         reader = csv.DictReader(source)
         sample_count = 0
+        header_read = False
 
         try:
             if not reader.fieldnames:
                 report_dict["message"] = "CSV file is empty or has no header."
                 report_dict["is_check_passed"] = False
                 return report_dict
+            header_read = True
 
             for item in reader:
                 if None in item.keys() or None in item.values():
+                    line_num = getattr(reader.reader, "line_num", reader.line_num)
                     raise InvalidFileFormatError(
-                        message=f"CSV file is malformed or the number of columns found on line {reader.line_num} is inconsistent with the header",
-                        line_number=reader.line_num,
+                        message=f"CSV file is malformed or the number of columns found on line {line_num} is inconsistent with the header",
+                        line_number=line_num,
                         error_source="format",
                     )
                 sample_count += 1
@@ -314,11 +317,12 @@ def _check_csv(
                 report_dict[e.error_source] = False
         except (ValueError, csv.Error):
             report_dict["load_csv"] = False
-            if sample_count == 0:
+            if not header_read:
                 report_dict["message"] = "Unable to decode file. File may be empty or in an unsupported format. "
             else:
-                report_dict["message"] = f"Error parsing the CSV file. Unexpected format on line {reader.line_num}."
-                report_dict["line_number"] = reader.line_num
+                line_num = getattr(reader.reader, "line_num", reader.line_num)
+                report_dict["message"] = f"Error parsing the CSV file. Unexpected format on line {line_num}."
+                report_dict["line_number"] = line_num
             report_dict["is_check_passed"] = False
 
     return report_dict
