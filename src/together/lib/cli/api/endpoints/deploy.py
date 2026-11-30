@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import uuid
-from typing import Any, Optional
+from typing import Any, Optional, cast, get_args
 from typing_extensions import Annotated
 
 from cyclopts import Parameter
@@ -73,6 +73,24 @@ DeploymentNameParameter = Annotated[
     Parameter(help="Name for the new deployment; defaults to the model name plus a short unique suffix"),
 ]
 
+# The model is required unless --container names a deployment instead. The
+# runner prompts only for a required argument, so deploy prompts for the model
+# itself (see _prompt_for_model) with the same prompt the annotation carries.
+_model_parameter, _model_prompt = get_args(ModelParameter)[1], get_args(ModelParameter)[2]
+OptionalModelParameter = Annotated[Optional[str], _model_parameter]
+
+ContainerParameter = Annotated[
+    Optional[str],
+    Parameter(
+        help=(
+            "Name of a deployment in your project (`tg beta jig deploy`, `tg beta deployments`) to serve behind "
+            "the endpoint instead of a model and config. The endpoint carries the traffic split, rollouts and "
+            "readiness; the deployment keeps its own image, command and scaling. Not combinable with a model, "
+            "--config, placement or adapter options."
+        ),
+    ),
+]
+
 
 # Deploy logic:
 # - Create or find the referenced endpoint.
@@ -82,8 +100,9 @@ DeploymentNameParameter = Annotated[
 #   - If they didn't, for public models use the model profile if the profiles array only has one item. If there are multiple, prompt the user to select one. Or print out an error message with the options they can use.
 #   - If they didn't and it's a private model, call the configs model API with the model ID to get a list of configs that can be used.
 async def deploy(
-    model: ModelParameter,
+    model: OptionalModelParameter = None,
     *,
+    container: ContainerParameter = None,
     endpoint_name_or_id: EndpointParameter,
     config_id: Annotated[
         Optional[str],
@@ -239,6 +258,34 @@ async def deploy(
       `--config` was not passed, the command prompts for a config, or fails in non-interactive mode.
       The command fails when no fixed or dynamic config exists.
     """
+    if container is not None:
+        await _deploy_container(
+            config,
+            container=container,
+            endpoint_name_or_id=endpoint_name_or_id,
+            model=model,
+            config_id=config_id,
+            min_replicas=min_replicas,
+            max_replicas=max_replicas,
+            scale_up_window=scale_up_window,
+            scale_down_window=scale_down_window,
+            scaling_metric=scaling_metric,
+            scaling_target=scaling_target,
+            scaling_percentile=scaling_percentile,
+            deployment_name=deployment_name,
+            model_revision=model_revision,
+            placement_id=placement_id,
+            placement=placement,
+            inactive_timeout=inactive_timeout,
+            max_concurrent_requests_per_replica=max_concurrent_requests_per_replica,
+            traffic_weight=traffic_weight,
+            merge=merge,
+            attach_adapter=attach_adapter,
+        )
+        return
+    if model is None:
+        model = await _prompt_for_model(config)
+
     model_path_match = MODEL_PATH_RE.match(model)
     if model_revision is not None and model_path_match is not None and model_path_match.group(3) is not None:
         raise ValueError(
@@ -401,6 +448,136 @@ async def deploy(
         return
 
     console.print(f"\n[green]√[/green] Model deployed to endpoint {endpoint.name}.\n\n")
+    await retrieve(endpoint.id, config=config)
+
+
+async def _prompt_for_model(config: CLIConfigParameter) -> str:
+    """Ask for the model as the runner would for a required argument."""
+    if config.non_interactive:
+        raise ValueError("Pass a model to deploy, or --container to serve a deployment from your project.")
+    prompt = cast(PromptParameter, _model_prompt)
+    await prompt.preprompt(config)
+    value = await prompt.prompt("model")
+    console.print("")
+    if not isinstance(value, str) or not value:
+        raise ValueError("Pass a model to deploy, or --container to serve a deployment from your project.")
+    return value
+
+
+async def _deploy_container(
+    config: CLIConfigParameter,
+    *,
+    container: str,
+    endpoint_name_or_id: str,
+    model: str | None,
+    config_id: str | None,
+    min_replicas: int | None,
+    max_replicas: int | None,
+    scale_up_window: str | None,
+    scale_down_window: str | None,
+    scaling_metric: ScalingMetricName | None,
+    scaling_target: float | None,
+    scaling_percentile: ScalingPercentile | None,
+    deployment_name: str | None,
+    model_revision: str | None,
+    placement_id: str | None,
+    placement: PlacementModel,
+    inactive_timeout: int | None,
+    max_concurrent_requests_per_replica: str | None,
+    traffic_weight: float | None,
+    merge: bool,
+    attach_adapter: bool,
+) -> None:
+    """Add a deployment from the caller's project to an endpoint as a member.
+
+    The deployment API holds what runs; the endpoint holds the membership. Everything that
+    describes an engine or its placement is refused with --container.
+    """
+    for flag, value in (
+        ("a model", model),
+        ("--config", config_id),
+        ("--model-revision", model_revision),
+        ("--placement", placement_id),
+        ("inline placement options", placement.to_json()),
+        ("--max-concurrent-requests-per-replica", max_concurrent_requests_per_replica),
+        ("--merge", merge or None),
+        ("--attach-adapter", attach_adapter or None),
+    ):
+        if value is not None:
+            raise ValueError(
+                f"--container cannot be combined with {flag}: the deployment keeps its own engine and placement."
+            )
+
+    autoscaling = build_autoscaling(
+        min_replicas=min_replicas,
+        max_replicas=max_replicas,
+        scale_up_window=scale_up_window,
+        scale_down_window=scale_down_window,
+        scaling_metrics=build_scaling_metrics(
+            scaling_metric=scaling_metric,
+            scaling_target=scaling_target,
+            scaling_percentile=scaling_percentile,
+        ),
+        required=True,
+    )
+    if deployment_name is None:
+        deployment_name = f"{container}-{str(uuid.uuid4())[:8]}".replace("/", "-")
+
+    if not config.json:
+        table = Table(expand=True, show_header=False, show_edge=False, show_lines=False, box=None, pad_edge=False)
+        table.add_column("Field", style="bold", no_wrap=True)
+        table.add_column("Value")
+        table.add_row("Endpoint", endpoint_name_or_id)
+        table.add_row("Deployment", deployment_name)
+        table.add_row("Container", container)
+        table.add_row("Autoscaling", openapi_dumps(autoscaling).decode("utf-8"))
+        if inactive_timeout is not None:
+            table.add_row("Inactive timeout", f"{inactive_timeout} min")
+        if traffic_weight is not None:
+            table.add_row("Traffic weight", str(traffic_weight))
+        console.print(Panel(table, title="Deployment preview", expand=True))
+    await assert_explicit_project_id(config)
+
+    endpoint, is_new_endpoint = await _find_or_create_endpoint(config, endpoint_name_or_id)
+    try:
+        deployment = await show_loading_status(
+            "Creating endpoint deployment...",
+            config.client.endpoints.deployments.create(
+                endpoint.id,
+                name=deployment_name,
+                model=omit,
+                config=omit,
+                autoscaling=autoscaling,
+                inactive_timeout=inactive_timeout if inactive_timeout is not None else omit,
+                model_revision_id=omit,
+                # The generated SDK does not know the field; it travels in the body as is.
+                extra_body={"container": container},
+            ),
+        )
+    except Exception as e:
+        if is_new_endpoint:
+            await config.client.endpoints.delete(endpoint.id)
+            if not config.json:
+                console.print("Error creating deployment. Rolling back.")
+        raise e
+
+    if traffic_weight is not None:
+        assert deployment.id is not None
+        traffic_split = upsert_traffic_weight(
+            endpoint.traffic_split, deployment_id=deployment.id, weight=traffic_weight
+        )
+        endpoint = await show_loading_status(
+            "Updating endpoint traffic split...",
+            config.client.endpoints.update(
+                endpoint.id, traffic_split=traffic_split, update_mask="trafficSplit", etag=endpoint.etag or omit
+            ),
+        )
+
+    if config.json:
+        payload: dict[str, Any] = {"endpoint": endpoint, "deployment": deployment}
+        console.print_json(openapi_dumps(payload).decode("utf-8"))
+        return
+    console.print(f"\n[green]√[/green] Deployment {container} added to endpoint {endpoint.name}.\n\n")
     await retrieve(endpoint.id, config=config)
 
 
