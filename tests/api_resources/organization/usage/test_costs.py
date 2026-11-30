@@ -30,7 +30,7 @@ class TestCosts:
             granularity="day",
             limit=1,
             month="7321-06",
-            organization_id="x",
+            organization_id="organization_id",
         )
         assert_matches_type(SyncCursorPagination[BillingUsageWindow], cost, path=["response"])
 
@@ -72,7 +72,7 @@ class TestAsyncCosts:
             granularity="day",
             limit=1,
             month="7321-06",
-            organization_id="x",
+            organization_id="organization_id",
         )
         assert_matches_type(AsyncCursorPagination[BillingUsageWindow], cost, path=["response"])
 

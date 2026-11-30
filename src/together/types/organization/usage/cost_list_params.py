@@ -30,8 +30,3 @@ class CostListParams(TypedDict, total=False):
     """
 
     organization_id: str
-    """Organization to report on.
-
-    Usage is always reported for the organization that owns the API key, so this is
-    optional; supplying an ID that is not that organization returns 403.
-    """

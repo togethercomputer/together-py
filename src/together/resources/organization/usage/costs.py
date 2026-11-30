@@ -60,10 +60,9 @@ class CostsResource(SyncAPIResource):
         timeout: float | httpx.Timeout | None | NotGiven = not_given,
     ) -> SyncCursorPagination[BillingUsageWindow]:
         """
-        Returns an organization's billing usage for a month as cost-annotated line items
-        grouped into time windows. Finalized windows are returned through the end of
-        yesterday at daily granularity, or the last completed hour at hourly granularity
-        (UTC).
+        Returns billing usage for the project associated with the authentication token.
+        Finalized usage is grouped into line items through the end of yesterday at daily
+        granularity or the last completed hour at hourly granularity (UTC).
 
         Args:
           after: Opaque cursor from a previous response's `next_cursor`. Only valid for the month
@@ -77,10 +76,6 @@ class CostsResource(SyncAPIResource):
 
           month: Billing month in YYYY-MM format. Defaults to the current month, which returns
               data through yesterday (daily) or the last completed hour (hourly).
-
-          organization_id: Organization to report on. Usage is always reported for the organization that
-              owns the API key, so this is optional; supplying an ID that is not that
-              organization returns 403.
 
           extra_headers: Send extra headers
 
@@ -149,10 +144,9 @@ class AsyncCostsResource(AsyncAPIResource):
         timeout: float | httpx.Timeout | None | NotGiven = not_given,
     ) -> AsyncPaginator[BillingUsageWindow, AsyncCursorPagination[BillingUsageWindow]]:
         """
-        Returns an organization's billing usage for a month as cost-annotated line items
-        grouped into time windows. Finalized windows are returned through the end of
-        yesterday at daily granularity, or the last completed hour at hourly granularity
-        (UTC).
+        Returns billing usage for the project associated with the authentication token.
+        Finalized usage is grouped into line items through the end of yesterday at daily
+        granularity or the last completed hour at hourly granularity (UTC).
 
         Args:
           after: Opaque cursor from a previous response's `next_cursor`. Only valid for the month
@@ -166,10 +160,6 @@ class AsyncCostsResource(AsyncAPIResource):
 
           month: Billing month in YYYY-MM format. Defaults to the current month, which returns
               data through yesterday (daily) or the last completed hour (hourly).
-
-          organization_id: Organization to report on. Usage is always reported for the organization that
-              owns the API key, so this is optional; supplying an ID that is not that
-              organization returns 403.
 
           extra_headers: Send extra headers
 
