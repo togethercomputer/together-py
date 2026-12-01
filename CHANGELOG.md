@@ -1,5 +1,19 @@
 # Changelog
 
+## [3.6.0](https://github.com/togethercomputer/together-py/compare/v3.5.0...v3.6.0) (2026-12-01)
+
+
+### Features
+
+* **cli:** add --detach to endpoints update ([#696](https://github.com/togethercomputer/together-py/issues/696)) ([6bea707](https://github.com/togethercomputer/together-py/commit/6bea707323694722794ef8260a2e5b6698c3c526))
+* **cli:** set and remove an endpoint's IP allowlist ([#204](https://github.com/togethercomputer/together-py/issues/204)) ([0fd2572](https://github.com/togethercomputer/together-py/commit/0fd257299fe78abcc8f6a788f3a3fd69e84fc99f))
+* **endpoints:** add ipAllowlist to endpoint create and update ([08c147a](https://github.com/togethercomputer/together-py/commit/08c147a9daea271c6cc316a3dcd32312a226a097))
+
+
+### Bug Fixes
+
+* **billing:** deprecate the ignored organization_id usage filter ([5e86364](https://github.com/togethercomputer/together-py/commit/5e863640741ec937fa38c83d9981ada8ce3ccefe))
+
 ## [3.5.0](https://github.com/togethercomputer/together-py/compare/v3.4.0...v3.5.0) (2026-11-25)
 
 
