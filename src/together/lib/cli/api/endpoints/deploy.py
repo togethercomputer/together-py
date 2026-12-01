@@ -16,6 +16,7 @@ from together.types.models import Config
 from together.lib.cli.utils.config import CLIConfigParameter
 from together.lib.cli.utils._prompt import PromptParameter
 from together.lib.cli.utils._console import console
+from together.lib.cli.utils._json_mode import exit_with_message
 from together.lib.cli.components.loader import show_loading_status
 from together.lib.cli.api.endpoints.retrieve import retrieve
 from together.lib.cli.api.endpoints._utils._parameters import (
@@ -29,6 +30,7 @@ from together.types.endpoints.deployment_create_params import (
     PlacementProfile,
 )
 from together.lib.cli.utils._assert_explicit_project_id import assert_explicit_project_id
+from together.lib.cli.api.endpoints._utils._ip_allowlist import parse_cidrs, ip_allowlist_param
 from together.lib.cli.api.endpoints._utils._resolve_model import (
     MODEL_PATH_RE,
     load_model,
@@ -203,6 +205,19 @@ async def deploy(
             validator=Number(gte=0),
         ),
     ] = None,
+    ip_allowlist: Annotated[
+        Optional[list[str]],
+        Parameter(
+            help=(
+                "When creating a new endpoint, restrict inference through the Together API to these public IP "
+                "addresses or CIDR ranges (separated by spaces or commas, or repeat the option). "
+                "Only applies when the endpoint does not already exist; to change an existing list, use "
+                "`tg endpoints update --allow-ip` / `--remove-ip`."
+            ),
+            negative_iterable=(),
+            consume_multiple=1,
+        ),
+    ] = None,
     merge: Annotated[
         bool,
         Parameter(
@@ -290,6 +305,7 @@ async def deploy(
             inactive_timeout=inactive_timeout,
             max_concurrent_requests_per_replica=max_concurrent_requests_per_replica,
             traffic_weight=traffic_weight,
+            ip_allowlist=ip_allowlist,
         )
         return
 
@@ -348,10 +364,11 @@ async def deploy(
             max_concurrent_requests_per_replica=max_concurrent_requests_per_replica,
             traffic_weight=traffic_weight,
             hardware_pricing=hardware_pricing,
+            ip_allowlist=ip_allowlist,
         )
     await assert_explicit_project_id(config)
 
-    endpoint, is_new_endpoint = await _find_or_create_endpoint(config, endpoint_name_or_id)
+    endpoint, is_new_endpoint = await _find_or_create_endpoint(config, endpoint_name_or_id, ip_allowlist=ip_allowlist)
 
     try:
         deployment = await show_loading_status(
@@ -424,6 +441,7 @@ async def _deploy_adapter(
     inactive_timeout: int | None,
     max_concurrent_requests_per_replica: str | None,
     traffic_weight: float | None,
+    ip_allowlist: list[str] | None = None,
 ) -> None:
     autoscaling = build_autoscaling(
         min_replicas=min_replicas,
@@ -497,6 +515,7 @@ async def _deploy_adapter(
             max_concurrent_requests_per_replica=(None if existing is not None else max_concurrent_requests_per_replica),
             traffic_weight=traffic_weight,
             hardware_pricing=hardware_pricing,
+            ip_allowlist=ip_allowlist,
         )
         if existing is not None:
             console.print("[dim]Attaching the adapter to the existing deployment.[/dim]\n")
@@ -525,7 +544,9 @@ async def _deploy_adapter(
 
     is_new_endpoint = False
     if endpoint is None:
-        endpoint, is_new_endpoint = await _find_or_create_endpoint(config, endpoint_name_or_id)
+        endpoint, is_new_endpoint = await _find_or_create_endpoint(
+            config, endpoint_name_or_id, ip_allowlist=ip_allowlist
+        )
         if not is_new_endpoint:
             existing = await find_compatible_deployment(
                 config,
@@ -535,6 +556,12 @@ async def _deploy_adapter(
                 config_id=config_id,
                 deployment_name=deployment_name,
             )
+    elif ip_allowlist is not None:
+        exit_with_message(
+            "Error: --ip-allowlist only applies when creating a new endpoint. "
+            "To change an existing list, use `tg endpoints update --allow-ip` / `--remove-ip`.",
+            diagnostic="--ip-allowlist with existing endpoint",
+        )
 
     created_deployment = False
     if existing is None:
@@ -673,6 +700,7 @@ def _print_deployment_preview(
     hardware_pricing: HardwarePricing | None = None,
     adapter_label: str | None = None,
     config_label: str | None = None,
+    ip_allowlist: list[str] | None = None,
 ) -> None:
     table = Table(expand=True, show_header=False, show_edge=False, show_lines=False, box=None, pad_edge=False)
     table.add_column("Arg", justify="left", no_wrap=True, ratio=1)
@@ -723,6 +751,8 @@ def _print_deployment_preview(
         add_row("--max-concurrent-requests-per-replica", max_concurrent_requests_per_replica)
     if traffic_weight is not None:
         add_row("--traffic-weight", str(traffic_weight))
+    if ip_allowlist is not None:
+        add_row("--ip-allowlist", ",".join(ip_allowlist))
     add_row("--model", f"{model.name} ({model_path})")
     if adapter_label is not None:
         add_row("--adapter", adapter_label)
@@ -755,15 +785,47 @@ def _print_deployment_preview(
 
 # Helper method to enable the users to use this command to either create a new endpoint+deployment
 # or append a new deployment to an existing endpoint
-async def _find_or_create_endpoint(config: CLIConfigParameter, endpoint_input: str) -> tuple[Endpoint, bool]:
+async def _find_or_create_endpoint(
+    config: CLIConfigParameter,
+    endpoint_input: str,
+    *,
+    ip_allowlist: list[str] | None = None,
+) -> tuple[Endpoint, bool]:
+    create_ip_allowlist = None
+    if ip_allowlist is not None:
+        try:
+            create_ip_allowlist = ip_allowlist_param(parse_cidrs(ip_allowlist))
+        except ValueError as exc:
+            exit_with_message(
+                f"Error: --ip-allowlist {exc}",
+                error=f"--ip-allowlist {exc}",
+                diagnostic="Invalid --ip-allowlist",
+            )
+
     # If the user gave us an endpoint ID, we can just retrieve it.
     if endpoint_input.startswith("ep_"):
+        if create_ip_allowlist is not None:
+            exit_with_message(
+                "Error: --ip-allowlist only applies when creating a new endpoint. "
+                "To change an existing list, use `tg endpoints update --allow-ip` / `--remove-ip`.",
+                diagnostic="--ip-allowlist with existing endpoint ID",
+            )
         endpoint = await config.client.endpoints.retrieve(id=endpoint_input)
         return endpoint, False
 
     # Create first; on name conflict, reuse the existing endpoint.
     try:
-        endpoint = await config.client.endpoints.create(name=endpoint_input)
+        endpoint = await config.client.endpoints.create(
+            name=endpoint_input,
+            ip_allowlist=create_ip_allowlist if create_ip_allowlist is not None else omit,
+        )
         return endpoint, True
     except ConflictError:
+        if create_ip_allowlist is not None:
+            exit_with_message(
+                "Error: --ip-allowlist only applies when creating a new endpoint, "
+                f"and {endpoint_input!r} already exists. "
+                "To change an existing list, use `tg endpoints update --allow-ip` / `--remove-ip`.",
+                diagnostic="--ip-allowlist with existing endpoint name",
+            )
         return await resolve_endpoint(config, endpoint_input), False

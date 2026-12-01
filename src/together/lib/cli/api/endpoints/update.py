@@ -15,6 +15,12 @@ from together.lib.cli.utils._json_mode import exit_with_message
 from together.lib.cli.components.loader import show_loading_status
 from together.types.endpoints.ab_experiment import AbExperiment
 from together.lib.cli.api.endpoints.retrieve import retrieve as retrieve_endpoint
+from together.lib.cli.api.endpoints._utils._ip_allowlist import (
+    ip_allowlist_param,
+    endpoint_ip_allowlist,
+    apply_ip_allowlist_delta,
+    ip_allowlist_update_mask,
+)
 from together.lib.cli.api.endpoints._utils._traffic_split import upsert_traffic_weight
 from together.lib.cli.api.endpoints._utils._ab_experiments import (
     find_ab_for_deployment,
@@ -36,7 +42,7 @@ from together.lib.cli.api.endpoints._utils._find_endpoint_by_deployment import r
 async def update(
     id: Annotated[
         str,
-        Parameter(help=("Deployment ID to update.")),
+        Parameter(help=("Deployment ID to update, or an endpoint ID (ep_...) with --allow-ip or --remove-ip.")),
     ],
     *,
     min_replicas: Annotated[
@@ -121,10 +127,37 @@ async def update(
             )
         ),
     ] = None,
+    allow_ip: Annotated[
+        Optional[list[str]],
+        Parameter(
+            name="--allow-ip",
+            help=(
+                "Add a public IP address or CIDR range to the endpoint's IP allowlist (repeatable). "
+                "Requests through the Together API from addresses not on the list are refused (403). "
+                "Takes an endpoint ID (ep_...)."
+            ),
+            negative_iterable=(),
+        ),
+    ] = None,
+    remove_ip: Annotated[
+        Optional[list[str]],
+        Parameter(
+            name="--remove-ip",
+            help=(
+                "Remove a public IP address or CIDR range from the endpoint's IP allowlist (repeatable). "
+                "Removing the last entry clears the list so the endpoint accepts requests from any address. "
+                "Takes an endpoint ID (ep_...)."
+            ),
+            negative_iterable=(),
+        ),
+    ] = None,
     etag: Annotated[
         Optional[str],
         Parameter(
-            help="ETag for optimistic concurrency on the deployment update (does not apply to ab_percent, traffic_weight, or detach)."
+            help=(
+                "ETag for optimistic concurrency on the deployment update, or on the IP allowlist change with an "
+                "endpoint ID (does not apply to ab_percent, traffic_weight, or detach)."
+            )
         ),
     ] = None,
     detach: Annotated[
@@ -172,13 +205,27 @@ async def update(
     if etag is not None:
         kwargs["etag"] = etag
 
-    if not update_mask and traffic_weight is None and ab_percent is None and not detach:
+    allowlist_options = allow_ip is not None or remove_ip is not None
+    deployment_options = bool(update_mask) or traffic_weight is not None or ab_percent is not None or detach
+
+    if not deployment_options and not allowlist_options:
         exit_with_message(
             "Error: At least one update option must be specified.",
             diagnostic="At least one endpoint update option must be specified",
         )
     if detach and ab_percent is not None:
         raise ValueError("--detach cannot be combined with --ab-percent.")
+
+    if allowlist_options:
+        await _update_ip_allowlist(
+            id,
+            allow_ip=allow_ip,
+            remove_ip=remove_ip,
+            deployment_options=deployment_options,
+            etag=etag,
+            config=config,
+        )
+        return
 
     endpoint, deployment_id = await resolve_deployment_id(config.client, id)
 
@@ -344,3 +391,65 @@ def _report_failed_update_after_detach(
         raise CliDiagnosticExit("Update failed after irreversible changes") from error
 
     error_console.print(f"[yellow]![/yellow] {hint}")
+
+
+async def _update_ip_allowlist(
+    id: str,
+    *,
+    allow_ip: list[str] | None,
+    remove_ip: list[str] | None,
+    deployment_options: bool,
+    etag: str | None,
+    config: CLIConfigParameter,
+) -> None:
+    # The list belongs to the endpoint, so it takes the endpoint's ID, never a deployment's.
+    if not id.startswith("ep_"):
+        exit_with_message(
+            "Error: --allow-ip and --remove-ip take an endpoint ID (ep_...).",
+            diagnostic="IP allowlist options need an endpoint ID",
+        )
+    if deployment_options:
+        exit_with_message(
+            "Error: --allow-ip and --remove-ip cannot be combined with deployment options. "
+            "Run them as separate commands.",
+            diagnostic="IP allowlist options combined with deployment options",
+        )
+    # An empty --etag (often an unset $ETAG in a script) would be dropped and send the change without one,
+    # and a blank one is no real etag either.
+    if etag is not None and not etag.strip():
+        exit_with_message("Error: --etag is empty.", diagnostic="Empty --etag with IP allowlist options")
+
+    current = await show_loading_status(
+        "Loading endpoint...",
+        config.client.endpoints.retrieve(id),
+    )
+    try:
+        cidrs = apply_ip_allowlist_delta(
+            endpoint_ip_allowlist(current),
+            allow=allow_ip,
+            remove=remove_ip,
+        )
+    except ValueError as exc:
+        exit_with_message(
+            f"Error: {exc}",
+            error=str(exc),
+            diagnostic="Invalid IP allowlist options",
+        )
+
+    endpoint = await show_loading_status(
+        "Updating endpoint IP allowlist...",
+        config.client.endpoints.update(
+            id,
+            update_mask=ip_allowlist_update_mask(cidrs),
+            etag=(etag if etag is not None else current.etag) or omit,
+            ip_allowlist=ip_allowlist_param(cidrs),
+        ),
+    )
+
+    if config.json:
+        console.print_json(openapi_dumps(endpoint).decode("utf-8"))
+        return
+
+    action = "Removed the IP allowlist from" if not cidrs else "Updated the IP allowlist on"
+    console.print(f"[green]√[/green] {action} endpoint {id}.\n\n")
+    await retrieve_endpoint(endpoint.id, config=config)

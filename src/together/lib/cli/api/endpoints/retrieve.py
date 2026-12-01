@@ -30,6 +30,7 @@ from together.types.endpoints.metric_result import (
 from together.types.endpoints.rollout_condition import RolloutCondition as StatusCondition
 from together.types.endpoints.rollout_step_status import RolloutStepStatus as StatusStep
 from together.lib.cli.api.endpoints._utils._rollouts import resolve_rollout_by_id
+from together.lib.cli.api.endpoints._utils._ip_allowlist import endpoint_ip_allowlist
 from together.lib.cli.api.endpoints._utils._resolve_model import (
     resolve_endpoint,
     resolve_model_display_name,
@@ -308,6 +309,8 @@ def render_header(
     if endpoint.updated_at:
         header_table.add_row("  Updated at", format_datetime(endpoint.updated_at))
     header_table.add_row("  Visibility", _readable_visibility(endpoint.visibility))
+    if ip_allowlist := endpoint_ip_allowlist(endpoint):
+        header_table.add_row("  IP allowlist", escape_rich_markup(", ".join(ip_allowlist)))
     header_table.add_row("  Web URL", f"[link={url}]{url}[/link]")
 
     # A/B Experiments
