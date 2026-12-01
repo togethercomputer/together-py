@@ -635,6 +635,7 @@ from together.types import (
     Endpoint,
     EndpointDeployment,
     EndpointDeploymentSummary,
+    EndpointIPAllowlist,
     EndpointTrafficSplitEntry,
     ErrorMetrics,
     LatencyMetrics,

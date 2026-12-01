@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing_extensions import Literal, Required, Annotated, TypedDict
 
 from .._utils import PropertyInfo
+from .endpoint_ip_allowlist_param import EndpointIPAllowlistParam
 
 __all__ = ["EndpointCreateParams"]
 
@@ -15,6 +16,13 @@ class EndpointCreateParams(TypedDict, total=False):
 
     name: Required[str]
     """Inference-addressable endpoint name to create."""
+
+    ip_allowlist: Annotated[EndpointIPAllowlistParam, PropertyInfo(alias="ipAllowlist")]
+    """Addresses allowed to call an endpoint for inference.
+
+    While an endpoint has a list, inference requests from an address not on it are
+    refused with HTTP 403.
+    """
 
     visibility: Literal["VISIBILITY_PRIVATE", "VISIBILITY_INTERNAL"]
     """Who can discover the endpoint.

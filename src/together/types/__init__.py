@@ -78,6 +78,7 @@ from .batch_create_response import BatchCreateResponse as BatchCreateResponse
 from .cluster_create_params import ClusterCreateParams as ClusterCreateParams
 from .cluster_list_response import ClusterListResponse as ClusterListResponse
 from .cluster_update_params import ClusterUpdateParams as ClusterUpdateParams
+from .endpoint_ip_allowlist import EndpointIPAllowlist as EndpointIPAllowlist
 from .fine_tune_preview_row import FineTunePreviewRow as FineTunePreviewRow
 from .finetune_model_limits import FinetuneModelLimits as FinetuneModelLimits
 from .image_generate_params import ImageGenerateParams as ImageGenerateParams
@@ -105,6 +106,7 @@ from .fine_tuning_preview_params import FineTuningPreviewParams as FineTuningPre
 from .deployment_placement_config import DeploymentPlacementConfig as DeploymentPlacementConfig
 from .endpoint_analytics_response import EndpointAnalyticsResponse as EndpointAnalyticsResponse
 from .endpoint_deployment_summary import EndpointDeploymentSummary as EndpointDeploymentSummary
+from .endpoint_ip_allowlist_param import EndpointIPAllowlistParam as EndpointIPAllowlistParam
 from .endpoint_list_events_params import EndpointListEventsParams as EndpointListEventsParams
 from .fine_tuning_cancel_response import FineTuningCancelResponse as FineTuningCancelResponse
 from .fine_tuning_delete_response import FineTuningDeleteResponse as FineTuningDeleteResponse

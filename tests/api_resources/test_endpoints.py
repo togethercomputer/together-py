@@ -37,6 +37,7 @@ class TestEndpoints:
         endpoint = client.endpoints.create(
             project_id="projectId",
             name="name",
+            ip_allowlist={"cidrs": ["string"]},
             visibility="VISIBILITY_PRIVATE",
         )
         assert_matches_type(Endpoint, endpoint, path=["response"])
@@ -138,6 +139,7 @@ class TestEndpoints:
             project_id="projectId",
             update_mask="updateMask",
             etag="etag",
+            ip_allowlist={"cidrs": ["string"]},
             name="name",
             traffic_split=[
                 {
@@ -489,6 +491,7 @@ class TestAsyncEndpoints:
         endpoint = await async_client.endpoints.create(
             project_id="projectId",
             name="name",
+            ip_allowlist={"cidrs": ["string"]},
             visibility="VISIBILITY_PRIVATE",
         )
         assert_matches_type(Endpoint, endpoint, path=["response"])
@@ -590,6 +593,7 @@ class TestAsyncEndpoints:
             project_id="projectId",
             update_mask="updateMask",
             etag="etag",
+            ip_allowlist={"cidrs": ["string"]},
             name="name",
             traffic_split=[
                 {

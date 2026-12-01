@@ -7,6 +7,7 @@ from typing_extensions import Literal
 from pydantic import Field as FieldInfo
 
 from .._models import BaseModel
+from .endpoint_ip_allowlist import EndpointIPAllowlist
 from .endpoint_deployment_summary import EndpointDeploymentSummary
 from .endpoint_traffic_split_entry import EndpointTrafficSplitEntry
 
@@ -71,3 +72,10 @@ class Endpoint(BaseModel):
 
     active_rollout_id: Optional[str] = FieldInfo(alias="activeRolloutId", default=None)
     """ID of the currently active rollout in an in-flight state, including paused."""
+
+    ip_allowlist: Optional[EndpointIPAllowlist] = FieldInfo(alias="ipAllowlist", default=None)
+    """Addresses allowed to call an endpoint for inference.
+
+    While an endpoint has a list, inference requests from an address not on it are
+    refused with HTTP 403.
+    """

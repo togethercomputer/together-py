@@ -6,6 +6,7 @@ from typing import Iterable
 from typing_extensions import Literal, Annotated, TypedDict
 
 from .._utils import PropertyInfo
+from .endpoint_ip_allowlist_param import EndpointIPAllowlistParam
 from .endpoint_traffic_split_entry_param import EndpointTrafficSplitEntryParam
 
 __all__ = ["EndpointUpdateParams"]
@@ -22,6 +23,13 @@ class EndpointUpdateParams(TypedDict, total=False):
     """Current endpoint version.
 
     The update is rejected if this value no longer matches.
+    """
+
+    ip_allowlist: Annotated[EndpointIPAllowlistParam, PropertyInfo(alias="ipAllowlist")]
+    """Addresses allowed to call an endpoint for inference.
+
+    While an endpoint has a list, inference requests from an address not on it are
+    refused with HTTP 403.
     """
 
     name: str

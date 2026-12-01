@@ -80,6 +80,7 @@ from .placement_profiles import (
 )
 from ...types.endpoint_delete_response import EndpointDeleteResponse
 from ...types.endpoint_analytics_response import EndpointAnalyticsResponse
+from ...types.endpoint_ip_allowlist_param import EndpointIPAllowlistParam
 from ...types.endpoint_list_events_response import EndpointListEventsResponse
 from .shadow_experiments.shadow_experiments import (
     ShadowExperimentsResource,
@@ -147,6 +148,7 @@ class EndpointsResource(SyncAPIResource):
         *,
         project_id: str | None = None,
         name: str,
+        ip_allowlist: EndpointIPAllowlistParam | Omit = omit,
         visibility: Literal["VISIBILITY_PRIVATE", "VISIBILITY_INTERNAL"] | Omit = omit,
         # Use the following arguments if you need to pass additional parameters to the API that aren't available via kwargs.
         # The extra values given here take precedence over values defined on the client or passed to this method.
@@ -165,6 +167,9 @@ class EndpointsResource(SyncAPIResource):
           project_id: Project identifier.
 
           name: Inference-addressable endpoint name to create.
+
+          ip_allowlist: Addresses allowed to call an endpoint for inference. While an endpoint has a
+              list, inference requests from an address not on it are refused with HTTP 403.
 
           visibility: Who can discover the endpoint. `VISIBILITY_PRIVATE` restricts it to the project;
               `VISIBILITY_INTERNAL` shares it with the organization.
@@ -186,6 +191,7 @@ class EndpointsResource(SyncAPIResource):
             body=maybe_transform(
                 {
                     "name": name,
+                    "ip_allowlist": ip_allowlist,
                     "visibility": visibility,
                 },
                 endpoint_create_params.EndpointCreateParams,
@@ -246,6 +252,7 @@ class EndpointsResource(SyncAPIResource):
         project_id: str | None = None,
         update_mask: str | Omit = omit,
         etag: str | Omit = omit,
+        ip_allowlist: EndpointIPAllowlistParam | Omit = omit,
         name: str | Omit = omit,
         traffic_split: Iterable[EndpointTrafficSplitEntryParam] | Omit = omit,
         visibility: Literal["VISIBILITY_PRIVATE", "VISIBILITY_INTERNAL"] | Omit = omit,
@@ -270,6 +277,9 @@ class EndpointsResource(SyncAPIResource):
 
           etag: Current endpoint version. The update is rejected if this value no longer
               matches.
+
+          ip_allowlist: Addresses allowed to call an endpoint for inference. While an endpoint has a
+              list, inference requests from an address not on it are refused with HTTP 403.
 
           name: Updated endpoint string.
 
@@ -297,6 +307,7 @@ class EndpointsResource(SyncAPIResource):
             body=maybe_transform(
                 {
                     "etag": etag,
+                    "ip_allowlist": ip_allowlist,
                     "name": name,
                     "traffic_split": traffic_split,
                     "visibility": visibility,
@@ -717,6 +728,7 @@ class AsyncEndpointsResource(AsyncAPIResource):
         *,
         project_id: str | None = None,
         name: str,
+        ip_allowlist: EndpointIPAllowlistParam | Omit = omit,
         visibility: Literal["VISIBILITY_PRIVATE", "VISIBILITY_INTERNAL"] | Omit = omit,
         # Use the following arguments if you need to pass additional parameters to the API that aren't available via kwargs.
         # The extra values given here take precedence over values defined on the client or passed to this method.
@@ -735,6 +747,9 @@ class AsyncEndpointsResource(AsyncAPIResource):
           project_id: Project identifier.
 
           name: Inference-addressable endpoint name to create.
+
+          ip_allowlist: Addresses allowed to call an endpoint for inference. While an endpoint has a
+              list, inference requests from an address not on it are refused with HTTP 403.
 
           visibility: Who can discover the endpoint. `VISIBILITY_PRIVATE` restricts it to the project;
               `VISIBILITY_INTERNAL` shares it with the organization.
@@ -756,6 +771,7 @@ class AsyncEndpointsResource(AsyncAPIResource):
             body=await async_maybe_transform(
                 {
                     "name": name,
+                    "ip_allowlist": ip_allowlist,
                     "visibility": visibility,
                 },
                 endpoint_create_params.EndpointCreateParams,
@@ -816,6 +832,7 @@ class AsyncEndpointsResource(AsyncAPIResource):
         project_id: str | None = None,
         update_mask: str | Omit = omit,
         etag: str | Omit = omit,
+        ip_allowlist: EndpointIPAllowlistParam | Omit = omit,
         name: str | Omit = omit,
         traffic_split: Iterable[EndpointTrafficSplitEntryParam] | Omit = omit,
         visibility: Literal["VISIBILITY_PRIVATE", "VISIBILITY_INTERNAL"] | Omit = omit,
@@ -840,6 +857,9 @@ class AsyncEndpointsResource(AsyncAPIResource):
 
           etag: Current endpoint version. The update is rejected if this value no longer
               matches.
+
+          ip_allowlist: Addresses allowed to call an endpoint for inference. While an endpoint has a
+              list, inference requests from an address not on it are refused with HTTP 403.
 
           name: Updated endpoint string.
 
@@ -867,6 +887,7 @@ class AsyncEndpointsResource(AsyncAPIResource):
             body=await async_maybe_transform(
                 {
                     "etag": etag,
+                    "ip_allowlist": ip_allowlist,
                     "name": name,
                     "traffic_split": traffic_split,
                     "visibility": visibility,
