@@ -308,6 +308,8 @@ def render_header(
     if endpoint.updated_at:
         header_table.add_row("  Updated at", format_datetime(endpoint.updated_at))
     header_table.add_row("  Visibility", _readable_visibility(endpoint.visibility))
+    if endpoint.ip_allowlist is not None:
+        header_table.add_row("  IP allowlist", ", ".join(endpoint.ip_allowlist.cidrs) or "—")
     header_table.add_row("  Web URL", f"[link={url}]{url}[/link]")
 
     # A/B Experiments

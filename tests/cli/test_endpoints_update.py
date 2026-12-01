@@ -358,6 +358,54 @@ class TestBetaEndpointsUpdate:
         assert "At least one update option must be specified" not in result.output
         assert "Deployment dep_missing not found" in result.output
 
+    @pytest.mark.respx(base_url=base_url)
+    def test_update_ip_allowlist_patches_endpoint(self, respx_mock: MockRouter, cli_runner: CliRunner) -> None:
+        _mock_endpoint_list(respx_mock)
+        endpoint_route = respx_mock.patch("/v2/projects/proj/endpoints/ep_1").mock(
+            return_value=httpx.Response(
+                200,
+                json=_endpoint_body(ipAllowlist={"cidrs": ["203.0.113.7/32", "10.0.0.0/24"]}),
+            )
+        )
+
+        result = cli_runner.invoke(_update_args("dep_control", "--ip-allowlist", "203.0.113.7, 10.0.0.0/24"))
+
+        assert result.exit_code == 0, result.output
+        req = cast(Call, endpoint_route.calls[0]).request
+        assert "updateMask=ipAllowlist" in str(req.url)
+        assert json.loads(req.content.decode()) == {
+            "etag": "etag-1",
+            "ipAllowlist": {"cidrs": ["203.0.113.7", "10.0.0.0/24"]},
+        }
+        assert json.loads(result.output)["ipAllowlist"] == {"cidrs": ["203.0.113.7/32", "10.0.0.0/24"]}
+
+    @pytest.mark.respx(base_url=base_url)
+    def test_update_ip_allowlist_with_autoscaling_json_wraps_both_resources(
+        self, respx_mock: MockRouter, cli_runner: CliRunner
+    ) -> None:
+        _mock_endpoint_list(respx_mock)
+        respx_mock.patch("/v2/projects/proj/endpoints/ep_1/deployments/dep_control").mock(
+            return_value=httpx.Response(200, json=_deployment_body())
+        )
+        respx_mock.patch("/v2/projects/proj/endpoints/ep_1").mock(
+            return_value=httpx.Response(200, json=_endpoint_body(ipAllowlist={"cidrs": ["203.0.113.7/32"]}))
+        )
+
+        result = cli_runner.invoke(
+            _update_args("dep_control", "--min-replicas", "1", "--max-replicas", "2", "--ip-allowlist", "203.0.113.7")
+        )
+
+        assert result.exit_code == 0, result.output
+        payload = json.loads(result.output)
+        assert payload["deployment"]["id"] == "dep_control"
+        assert payload["endpoint"]["ipAllowlist"] == {"cidrs": ["203.0.113.7/32"]}
+
+    def test_update_ip_allowlist_rejects_blank_value(self, cli_runner: CliRunner) -> None:
+        result = cli_runner.invoke(_update_args("dep_control", "--ip-allowlist", " , "))
+
+        assert result.exit_code != 0
+        assert "--ip-allowlist requires at least one IP address or CIDR range" in result.output
+
 
 class TestUpdateAbMemberPercent:
     def test_increase_takes_from_control_only(self) -> None:

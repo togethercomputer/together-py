@@ -353,6 +353,83 @@ class TestBetaEndpointsDeploy:
         assert update_body["trafficSplit"] == [{"deploymentId": "dep_1", "weight": 1.0}]
 
     @pytest.mark.respx(base_url=base_url)
+    def test_deploy_sends_ip_allowlist_when_creating_endpoint(
+        self, respx_mock: MockRouter, cli_runner: CliRunner
+    ) -> None:
+        _mock_model_and_config(respx_mock)
+        create_endpoint_route = respx_mock.post("/v2/projects/proj/endpoints").mock(
+            return_value=httpx.Response(200, json=_endpoint_body())
+        )
+        respx_mock.post("/v2/projects/proj/endpoints/ep_1/deployments").mock(
+            return_value=httpx.Response(200, json=_deployment_body())
+        )
+
+        result = cli_runner.invoke(
+            [
+                "endpoints",
+                "deploy",
+                "--project",
+                "proj",
+                "--endpoint",
+                "fresh-endpoint",
+                "--model",
+                "ml_1",
+                "--config",
+                "cr_1",
+                "--deployment-name",
+                "my-dep",
+                "--ip-allowlist",
+                "203.0.113.7,10.0.0.0/24",
+                "--json",
+            ]
+        )
+
+        assert result.exit_code == 0, result.output
+        create_body = json.loads(cast(Call, create_endpoint_route.calls[0]).request.content.decode())
+        assert create_body["ipAllowlist"] == {"cidrs": ["203.0.113.7", "10.0.0.0/24"]}
+
+    @pytest.mark.respx(base_url=base_url)
+    def test_deploy_updates_ip_allowlist_on_existing_endpoint_after_deployment(
+        self, respx_mock: MockRouter, cli_runner: CliRunner
+    ) -> None:
+        _mock_model_and_config(respx_mock)
+        respx_mock.get("/v2/projects/proj/endpoints/ep_1").mock(return_value=httpx.Response(200, json=_endpoint_body()))
+        respx_mock.post("/v2/projects/proj/endpoints/ep_1/deployments").mock(
+            return_value=httpx.Response(200, json=_deployment_body())
+        )
+        update_endpoint_route = respx_mock.patch("/v2/projects/proj/endpoints/ep_1").mock(
+            return_value=httpx.Response(200, json=_endpoint_body(ipAllowlist={"cidrs": ["203.0.113.7/32"]}))
+        )
+
+        result = cli_runner.invoke(
+            [
+                "endpoints",
+                "deploy",
+                "--project",
+                "proj",
+                "--endpoint",
+                "ep_1",
+                "--model",
+                "ml_1",
+                "--config",
+                "cr_1",
+                "--deployment-name",
+                "my-dep",
+                "--ip-allowlist",
+                "203.0.113.7",
+                "--json",
+            ]
+        )
+
+        assert result.exit_code == 0, result.output
+        update_body = json.loads(cast(Call, update_endpoint_route.calls[0]).request.content.decode())
+        assert update_body == {"etag": "etag-1", "ipAllowlist": {"cidrs": ["203.0.113.7"]}}
+        calls = [(c.request.method, c.request.url.path) for c in cast(list[Call], respx_mock.calls)]
+        assert calls.index(("PATCH", "/v2/projects/proj/endpoints/ep_1")) > calls.index(
+            ("POST", "/v2/projects/proj/endpoints/ep_1/deployments")
+        )
+
+    @pytest.mark.respx(base_url=base_url)
     def test_deploy_sends_hipaa_compliance_policy(
         self,
         respx_mock: MockRouter,

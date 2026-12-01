@@ -15,6 +15,7 @@ from together.lib.cli.utils._json_mode import exit_with_message
 from together.lib.cli.components.loader import show_loading_status
 from together.types.endpoints.ab_experiment import AbExperiment
 from together.lib.cli.api.endpoints.retrieve import retrieve as retrieve_endpoint
+from together.lib.cli.api.endpoints._utils._ip_allowlist import parse_ip_allowlist, update_endpoint_ip_allowlist
 from together.lib.cli.api.endpoints._utils._traffic_split import upsert_traffic_weight
 from together.lib.cli.api.endpoints._utils._ab_experiments import (
     find_ab_for_deployment,
@@ -139,6 +140,15 @@ async def update(
             show_default=False,
         ),
     ] = False,
+    ip_allowlist: Annotated[
+        Optional[str],
+        Parameter(
+            help=(
+                "Replace the endpoint's IP allowlist with comma-separated IP addresses or CIDR ranges, "
+                "for example 203.0.113.7,10.0.0.0/24. Inference from other addresses is refused with HTTP 403."
+            ),
+        ),
+    ] = None,
     config: CLIConfigParameter,
 ) -> None:
     """Update a deployment's parameters on an endpoint."""
@@ -172,7 +182,9 @@ async def update(
     if etag is not None:
         kwargs["etag"] = etag
 
-    if not update_mask and traffic_weight is None and ab_percent is None and not detach:
+    ip_allowlist_param = parse_ip_allowlist(ip_allowlist)
+
+    if not update_mask and traffic_weight is None and ab_percent is None and not detach and ip_allowlist_param is None:
         exit_with_message(
             "Error: At least one update option must be specified.",
             diagnostic="At least one endpoint update option must be specified",
@@ -223,6 +235,12 @@ async def update(
                 ),
             )
 
+        if ip_allowlist_param is not None:
+            endpoint = await show_loading_status(
+                "Updating endpoint IP allowlist...",
+                update_endpoint_ip_allowlist(config, endpoint, ip_allowlist_param),
+            )
+
         if traffic_weight is not None:
             traffic_split = upsert_traffic_weight(
                 endpoint.traffic_split,
@@ -269,6 +287,7 @@ async def update(
                     updated=updated,
                     updated_ab=updated_ab,
                     traffic_weight=traffic_weight,
+                    ip_allowlist_updated=ip_allowlist_param is not None,
                     endpoint=endpoint,
                 )
             ).decode("utf-8")
@@ -285,6 +304,8 @@ async def update(
         console.print(f"[green]√[/green] Updated traffic weight for deployment {deployment_id}.\n\n")
     if detach and actions and updated is None and traffic_weight is None:
         console.print(f"[green]√[/green] Detached deployment {deployment_id}.\n\n")
+    if ip_allowlist_param is not None:
+        console.print(f"[green]√[/green] Updated IP allowlist for endpoint {endpoint.name}.\n\n")
     if ab_percent is not None:
         if ab_already_at_percent:
             console.print(f"Deployment {deployment_id} is already at {ab_percent}%.\n\n")
@@ -301,15 +322,16 @@ def _update_json_payload(
     updated: Any,
     updated_ab: AbExperiment | None,
     traffic_weight: float | None,
+    ip_allowlist_updated: bool,
     endpoint: Any,
 ) -> Any:
     """JSON result for an update.
 
     Existing flag combos stay unwrapped (a bare deployment, or the endpoint when
-    only traffic weight changes). ``--ab-percent`` and ``--detach`` add fields,
-    so those results are wrapped.
+    only traffic weight changes). ``--ab-percent``, ``--detach``, and ``--ip-allowlist``
+    alongside a deployment change add fields, so those results are wrapped.
     """
-    if ab_percent is None and not detach:
+    if ab_percent is None and not detach and (updated is None or not ip_allowlist_updated):
         if updated is not None:
             return updated
         return endpoint
@@ -319,7 +341,7 @@ def _update_json_payload(
         payload["ab_experiment"] = updated_ab
     if updated is not None:
         payload["deployment"] = updated
-    if traffic_weight is not None:
+    if traffic_weight is not None or ip_allowlist_updated:
         payload["endpoint"] = endpoint
     if detach:
         payload["actions"] = actions

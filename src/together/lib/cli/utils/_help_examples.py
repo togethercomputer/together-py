@@ -278,6 +278,10 @@ ENDPOINTS_DEPLOY_HELP_EXAMPLES = """[dim]Examples:[/dim]
 [dim]-[/dim] Create the endpoint stopped (scale later with update):
   [primary]tg endpoints deploy Qwen/Qwen2.5-7B --endpoint my-endpoint \\
     --min-replicas 0 --max-replicas 0[/primary]
+
+[dim]-[/dim] Create the endpoint so only an office range can call it:
+  [primary]tg endpoints deploy Qwen/Qwen2.5-7B --endpoint my-endpoint \\
+    --ip-allowlist 203.0.113.0/24[/primary]
 """
 
 ENDPOINTS_UPDATE_HELP_EXAMPLES = """[dim]Examples:[/dim]
@@ -299,6 +303,9 @@ ENDPOINTS_UPDATE_HELP_EXAMPLES = """[dim]Examples:[/dim]
 
 [dim]-[/dim] Remove a deployment from a shadow or A/B experiment:
   [primary]tg endpoints update <deployment-id> --detach[/primary]
+
+[dim]-[/dim] Restrict inference on the endpoint to specific IPs or CIDR ranges:
+  [primary]tg endpoints update <deployment-id> --ip-allowlist 203.0.113.7,10.0.0.0/24[/primary]
 """
 
 ENDPOINTS_AB_HELP_EXAMPLES = """[dim]Examples:[/dim]

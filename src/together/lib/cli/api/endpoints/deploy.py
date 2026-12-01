@@ -18,6 +18,7 @@ from together.lib.cli.utils._prompt import PromptParameter
 from together.lib.cli.utils._console import console
 from together.lib.cli.components.loader import show_loading_status
 from together.lib.cli.api.endpoints.retrieve import retrieve
+from together.types.endpoint_ip_allowlist_param import EndpointIPAllowlistParam
 from together.lib.cli.api.endpoints._utils._parameters import (
     ModelParameter,
     PlacementGroup,
@@ -29,6 +30,7 @@ from together.types.endpoints.deployment_create_params import (
     PlacementProfile,
 )
 from together.lib.cli.utils._assert_explicit_project_id import assert_explicit_project_id
+from together.lib.cli.api.endpoints._utils._ip_allowlist import parse_ip_allowlist, update_endpoint_ip_allowlist
 from together.lib.cli.api.endpoints._utils._resolve_model import (
     MODEL_PATH_RE,
     load_model,
@@ -225,6 +227,15 @@ async def deploy(
             ),
         ),
     ] = False,
+    ip_allowlist: Annotated[
+        Optional[str],
+        Parameter(
+            help=(
+                "Comma-separated IP addresses or CIDR ranges allowed to call the endpoint, for example "
+                "203.0.113.7,10.0.0.0/24. Applied to a new endpoint on create, or replaces the list on an existing one."
+            ),
+        ),
+    ] = None,
     config: CLIConfigParameter,
 ) -> None:
     """Create a deployment on a new or existing dedicated inference endpoint.
@@ -251,6 +262,8 @@ async def deploy(
 
     if merge and attach_adapter:
         raise ValueError("Use either --merge or --attach-adapter, not both.")
+
+    ip_allowlist_param = parse_ip_allowlist(ip_allowlist)
 
     loaded_model = await load_model(config, model)
     if loaded_model is None:
@@ -290,6 +303,7 @@ async def deploy(
             inactive_timeout=inactive_timeout,
             max_concurrent_requests_per_replica=max_concurrent_requests_per_replica,
             traffic_weight=traffic_weight,
+            ip_allowlist=ip_allowlist_param,
         )
         return
 
@@ -351,7 +365,7 @@ async def deploy(
         )
     await assert_explicit_project_id(config)
 
-    endpoint, is_new_endpoint = await _find_or_create_endpoint(config, endpoint_name_or_id)
+    endpoint, is_new_endpoint = await _find_or_create_endpoint(config, endpoint_name_or_id, ip_allowlist_param)
 
     try:
         deployment = await show_loading_status(
@@ -377,6 +391,12 @@ async def deploy(
             if not config.json:
                 console.print("Error creating deployment. Rolling back.")
         raise e
+
+    if ip_allowlist_param is not None and not is_new_endpoint:
+        endpoint = await show_loading_status(
+            "Updating endpoint IP allowlist...",
+            update_endpoint_ip_allowlist(config, endpoint, ip_allowlist_param),
+        )
 
     if traffic_weight is not None:
         assert deployment.id is not None
@@ -424,6 +444,7 @@ async def _deploy_adapter(
     inactive_timeout: int | None,
     max_concurrent_requests_per_replica: str | None,
     traffic_weight: float | None,
+    ip_allowlist: EndpointIPAllowlistParam | None = None,
 ) -> None:
     autoscaling = build_autoscaling(
         min_replicas=min_replicas,
@@ -525,7 +546,7 @@ async def _deploy_adapter(
 
     is_new_endpoint = False
     if endpoint is None:
-        endpoint, is_new_endpoint = await _find_or_create_endpoint(config, endpoint_name_or_id)
+        endpoint, is_new_endpoint = await _find_or_create_endpoint(config, endpoint_name_or_id, ip_allowlist)
         if not is_new_endpoint:
             existing = await find_compatible_deployment(
                 config,
@@ -589,6 +610,12 @@ async def _deploy_adapter(
         if is_new_endpoint:
             await config.client.endpoints.delete(endpoint.id)
         raise e
+
+    if ip_allowlist is not None and not is_new_endpoint:
+        endpoint = await show_loading_status(
+            "Updating endpoint IP allowlist...",
+            update_endpoint_ip_allowlist(config, endpoint, ip_allowlist),
+        )
 
     if traffic_weight is not None:
         assert deployment.id is not None
@@ -755,7 +782,11 @@ def _print_deployment_preview(
 
 # Helper method to enable the users to use this command to either create a new endpoint+deployment
 # or append a new deployment to an existing endpoint
-async def _find_or_create_endpoint(config: CLIConfigParameter, endpoint_input: str) -> tuple[Endpoint, bool]:
+async def _find_or_create_endpoint(
+    config: CLIConfigParameter,
+    endpoint_input: str,
+    ip_allowlist: EndpointIPAllowlistParam | None = None,
+) -> tuple[Endpoint, bool]:
     # If the user gave us an endpoint ID, we can just retrieve it.
     if endpoint_input.startswith("ep_"):
         endpoint = await config.client.endpoints.retrieve(id=endpoint_input)
@@ -763,7 +794,10 @@ async def _find_or_create_endpoint(config: CLIConfigParameter, endpoint_input: s
 
     # Create first; on name conflict, reuse the existing endpoint.
     try:
-        endpoint = await config.client.endpoints.create(name=endpoint_input)
+        endpoint = await config.client.endpoints.create(
+            name=endpoint_input,
+            ip_allowlist=ip_allowlist if ip_allowlist is not None else omit,
+        )
         return endpoint, True
     except ConflictError:
         return await resolve_endpoint(config, endpoint_input), False
