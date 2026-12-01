@@ -1086,10 +1086,11 @@ class Jig:
         if endpoint.startswith("ep_"):
             ep = endpoints.retrieve(endpoint)
         else:
-            ep = next((e for e in endpoints.list() if e.name == endpoint or e.name.endswith("/" + endpoint)), None)
-            if ep is None:
-                ep = endpoints.create(name=endpoint)
-                console.print(f"\N{CHECK MARK} Created endpoint {ep.name}")
+            found = next((e for e in endpoints.list() if e.name == endpoint or e.name.endswith("/" + endpoint)), None)
+            if found is None:
+                found = endpoints.create(name=endpoint)
+                console.print(f"\N{CHECK MARK} Created endpoint {found.name}")
+            ep = found
         for member in ep.deployments or []:
             if member.name.endswith("/" + self.name):
                 console.print(f"Already a member of endpoint {ep.name} as {member.name}")
