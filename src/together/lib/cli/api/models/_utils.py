@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Literal
+from typing import Literal, cast
 
 from rich.rule import Rule
 from rich.table import Table
@@ -142,9 +142,44 @@ def print_models_table(models: list[Model], *, empty_message: str) -> None:
     console.print(table)
 
 
+_CONFIG_CHANNEL_LABELS = {
+    "CONFIG_CHANNEL_STABLE": "Stable",
+    "CONFIG_CHANNEL_SERVERLESS": "Serverless",
+    "CONFIG_CHANNEL_RC": "Release candidate",
+}
+
+_CONFIG_CHANNEL_VALUES = {"stable", "serverless", "rc"}
+
+
+def config_channel_query(channel: str | None) -> dict[str, str] | None:
+    """Map a ``--channel`` value (stable, serverless, rc) to the ``?channel=`` query parameter.
+
+    ``None`` leaves the server's default. Until the SDK's typed ``channel`` argument is
+    generated from the spec, the CLI sends it through ``extra_query``.
+    """
+    if channel is None:
+        return None
+    if channel not in _CONFIG_CHANNEL_VALUES:
+        raise ValueError(f"unknown channel {channel!r}: want stable, serverless or rc")
+    return {"channel": "CONFIG_CHANNEL_" + channel.upper()}
+
+
+def format_config_channels(model_config: Config) -> str:
+    """Render the release channels a config belongs to, e.g. ``Stable, Serverless``.
+
+    ``channels`` is read off the response as an extra field until the SDK type carries it.
+    """
+    raw = getattr(model_config, "channels", None)
+    if not isinstance(raw, list):
+        return ""
+    channels = [str(c) for c in cast("list[object]", raw)]
+    return ", ".join(_CONFIG_CHANNEL_LABELS.get(c, _format_enum_suffix(c, "CONFIG_CHANNEL_")) for c in channels)
+
+
 def print_configs_table(configs: list[Config], *, empty_message: str) -> None:
     table = ListTable("Model Configs", empty_message=empty_message)
     table.add_primary_column("Config ID")
+    table.add_column("Channels")
     table.add_column("Selectors")
     for config in configs:
         selector_table = Table(show_lines=False, show_header=False, box=None, expand=True)
@@ -154,6 +189,7 @@ def print_configs_table(configs: list[Config], *, empty_message: str) -> None:
             selector_table.add_row(selector.key or "", selector.value or "")
         table.add_row(
             config.id or "",
+            format_config_channels(config),
             selector_table,
         )
     console.print(table)
@@ -176,6 +212,8 @@ def print_config_detail(model_config: Config) -> None:
     _print_detail_line("Reference model", model_config.reference_model)
     if model_config.draft_model:
         _print_detail_line("Draft model", model_config.draft_model)
+    if channels := format_config_channels(model_config):
+        _print_detail_line("Channels", channels)
     _print_detail_footer()
 
     if model_config.selectors:
