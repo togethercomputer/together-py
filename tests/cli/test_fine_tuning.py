@@ -785,7 +785,7 @@ class TestFineTuningDownload:
         result = cli_runner.invoke(["fine-tuning", "download", "ft-abcd-12", "--output-dir", str(tmp_path)])
 
         assert result.exit_code == 1
-        assert "has no model checkpoint in the model registry" in _normalize_cli_help(result.output)
+        assert "This checkpoint is not in the model registry" in _normalize_cli_help(result.output)
 
     @pytest.mark.respx(base_url=base_url)
     def test_download_shows_server_error_message(

@@ -15,13 +15,9 @@ from together.lib.cli.api.models.download import download as download_model
 _FT_JOB_WITH_STEP_REGEX = r"^ft-[\dabcdef-]+:\d+$"
 
 
-OutputDirParam = Annotated[
-    Optional[Path],
-    Parameter(
-        name=["--output-dir", "-o"],
-        help="Directory to write the checkpoint files into; defaults to the checkpoint's name",
-    ),
-]
+# TODO: Validate path exists, is not a file, and resolve the path
+#     type=click.Path(exists=True, file_okay=False, resolve_path=True),
+OutputDirParam = Annotated[Optional[Path], Parameter(name=["--output-dir", "-o"], help="Output directory")]
 CheckpointStepParam = Annotated[
     Optional[int],
     Parameter(name=["--checkpoint-step", "-s"], help="Fine-tuning checkpoint to download; defaults to latest if unset"),
@@ -43,61 +39,39 @@ async def download(
     *,
     config: CLIConfigParameter,
 ) -> None:
-    """Download a fine-tuning checkpoint from the Together model registry."""
+    """Download fine-tuning checkpoint."""
     if re.match(_FT_JOB_WITH_STEP_REGEX, fine_tune_id):
-        if checkpoint_step is not None:
+        if checkpoint_step is None:
+            checkpoint_step = int(fine_tune_id.split(":")[1])
+            fine_tune_id = fine_tune_id.split(":")[0]
+        else:
             raise ValueError(
                 f"Fine-tuning job ID {fine_tune_id} contains a colon to specify the step to download, but `checkpoint_step` "
                 "was also set. Remove one of the step specifiers to proceed."
             )
-        fine_tune_id, step_text = fine_tune_id.split(":")
-        checkpoint_step = int(step_text)
 
     ft_job = await show_loading_status(
         "Retrieving fine-tuning job...", config.client.fine_tuning.retrieve(fine_tune_id)
     )
-
-    # A full fine-tune saves only the model. A LoRA job saves the merged model and the adapter,
-    # and "default" means the merged model.
-    is_full_training = isinstance(ft_job.training_type, TrainingTypeFullTrainingType)
-    if is_full_training and checkpoint_type in {"merged", "adapter"}:
+    if isinstance(ft_job.training_type, TrainingTypeFullTrainingType) and checkpoint_type in {"merged", "adapter"}:
         raise ValueError("Only DEFAULT checkpoint type is allowed for FullTrainingType")
-    artifact = "adapter" if checkpoint_type == "adapter" else "model"
 
-    object_id: str | None = None
-    object_name: str | None = None
-    revision_id: str | None = None
-    # The job holds the registry ids of its final checkpoint; step 0 also means the final one.
-    if not checkpoint_step and artifact == "adapter":
-        object_id = ft_job.adapter_object_id
-        object_name = ft_job.adapter_object_name
-        revision_id = ft_job.adapter_object_revision_id
-    elif not checkpoint_step:
-        object_id = ft_job.api_model_object_id
-        object_name = ft_job.api_model_object_name
-        revision_id = ft_job.api_model_object_revision_id
-    else:
+    # The job holds the registry ids of its final checkpoint; other steps are in its checkpoint list.
+    if checkpoint_step:
+        artifact = "adapter" if checkpoint_type == "adapter" else "model"
         checkpoints = await config.client.fine_tuning.list_checkpoints(fine_tune_id)
-        for checkpoint in checkpoints.data:
-            if checkpoint.step != checkpoint_step or checkpoint.checkpoint != artifact:
-                continue
-            object_id = checkpoint.object_id
-            object_name = checkpoint.object_name
-            revision_id = checkpoint.object_revision_id
+        matching = [c for c in checkpoints.data if c.step == checkpoint_step and c.checkpoint == artifact]
+        object_id = matching[0].object_id if matching else None
+        revision_id = matching[0].object_revision_id if matching else None
+    elif checkpoint_type == "adapter":
+        object_id, revision_id = ft_job.adapter_object_id, ft_job.adapter_object_revision_id
+    else:
+        object_id, revision_id = ft_job.api_model_object_id, ft_job.api_model_object_revision_id
 
     if object_id is None:
-        at_step = f" at step {checkpoint_step}" if checkpoint_step else ""
-        message = (
-            f"Fine-tuning job {fine_tune_id} has no {artifact} checkpoint{at_step} in the model registry. "
-            "The job may not be completed yet, or it did not save this checkpoint."
-        )
-        exit_with_message(f"[red]Error:[/red] {message}", error=message, diagnostic="Checkpoint not in model registry")
+        message = "This checkpoint is not in the model registry."
+        exit_with_message(f"[red]Error:[/red] {message}", error=message)
 
-    # Registry names look like "<project_slug>/<name>"; the default directory is the name.
-    default_dir = Path((object_name or object_id).split("/")[-1])
     await download_model(
-        model_id=object_id,
-        local_path=output_dir or default_dir,
-        revision=revision_id,
-        config=config,
+        model_id=object_id, local_path=output_dir or Path(object_id), revision=revision_id, config=config
     )
