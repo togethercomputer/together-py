@@ -29,7 +29,7 @@ class TestSpeech:
         respx_mock.post("/v1/audio/speech").mock(return_value=httpx.Response(200, json={"foo": "bar"}))
         speech = client.audio.speech.create(
             input="input",
-            model="canopylabs/orpheus-3b-0.1-ft",
+            model="hexgrad/Kokoro-82M",
             voice="voice",
         )
         assert speech.is_closed
@@ -43,7 +43,7 @@ class TestSpeech:
         respx_mock.post("/v1/audio/speech").mock(return_value=httpx.Response(200, json={"foo": "bar"}))
         speech = client.audio.speech.create(
             input="input",
-            model="canopylabs/orpheus-3b-0.1-ft",
+            model="hexgrad/Kokoro-82M",
             voice="voice",
             bit_rate=32000,
             extra_params={"pronunciation_dict": ["omg/oh my god"]},
@@ -65,7 +65,7 @@ class TestSpeech:
 
         speech = client.audio.speech.with_raw_response.create(
             input="input",
-            model="canopylabs/orpheus-3b-0.1-ft",
+            model="hexgrad/Kokoro-82M",
             voice="voice",
         )
 
@@ -80,7 +80,7 @@ class TestSpeech:
         respx_mock.post("/v1/audio/speech").mock(return_value=httpx.Response(200, json={"foo": "bar"}))
         with client.audio.speech.with_streaming_response.create(
             input="input",
-            model="canopylabs/orpheus-3b-0.1-ft",
+            model="hexgrad/Kokoro-82M",
             voice="voice",
         ) as speech:
             assert not speech.is_closed
@@ -98,7 +98,7 @@ class TestSpeech:
         respx_mock.post("/v1/audio/speech").mock(return_value=httpx.Response(200, json={"foo": "bar"}))
         speech_stream = client.audio.speech.create(
             input="input",
-            model="canopylabs/orpheus-3b-0.1-ft",
+            model="hexgrad/Kokoro-82M",
             stream=True,
             voice="voice",
         )
@@ -110,7 +110,7 @@ class TestSpeech:
         respx_mock.post("/v1/audio/speech").mock(return_value=httpx.Response(200, json={"foo": "bar"}))
         speech_stream = client.audio.speech.create(
             input="input",
-            model="canopylabs/orpheus-3b-0.1-ft",
+            model="hexgrad/Kokoro-82M",
             stream=True,
             voice="voice",
             bit_rate=32000,
@@ -129,7 +129,7 @@ class TestSpeech:
 
         speech_stream = client.audio.speech.with_raw_response.create(
             input="input",
-            model="canopylabs/orpheus-3b-0.1-ft",
+            model="hexgrad/Kokoro-82M",
             stream=True,
             voice="voice",
         )
@@ -144,7 +144,7 @@ class TestSpeech:
         respx_mock.post("/v1/audio/speech").mock(return_value=httpx.Response(200, json={"foo": "bar"}))
         with client.audio.speech.with_streaming_response.create(
             input="input",
-            model="canopylabs/orpheus-3b-0.1-ft",
+            model="hexgrad/Kokoro-82M",
             stream=True,
             voice="voice",
         ) as speech_stream:
@@ -169,7 +169,7 @@ class TestAsyncSpeech:
         respx_mock.post("/v1/audio/speech").mock(return_value=httpx.Response(200, json={"foo": "bar"}))
         speech = await async_client.audio.speech.create(
             input="input",
-            model="canopylabs/orpheus-3b-0.1-ft",
+            model="hexgrad/Kokoro-82M",
             voice="voice",
         )
         assert speech.is_closed
@@ -185,7 +185,7 @@ class TestAsyncSpeech:
         respx_mock.post("/v1/audio/speech").mock(return_value=httpx.Response(200, json={"foo": "bar"}))
         speech = await async_client.audio.speech.create(
             input="input",
-            model="canopylabs/orpheus-3b-0.1-ft",
+            model="hexgrad/Kokoro-82M",
             voice="voice",
             bit_rate=32000,
             extra_params={"pronunciation_dict": ["omg/oh my god"]},
@@ -207,7 +207,7 @@ class TestAsyncSpeech:
 
         speech = await async_client.audio.speech.with_raw_response.create(
             input="input",
-            model="canopylabs/orpheus-3b-0.1-ft",
+            model="hexgrad/Kokoro-82M",
             voice="voice",
         )
 
@@ -224,7 +224,7 @@ class TestAsyncSpeech:
         respx_mock.post("/v1/audio/speech").mock(return_value=httpx.Response(200, json={"foo": "bar"}))
         async with async_client.audio.speech.with_streaming_response.create(
             input="input",
-            model="canopylabs/orpheus-3b-0.1-ft",
+            model="hexgrad/Kokoro-82M",
             voice="voice",
         ) as speech:
             assert not speech.is_closed
@@ -242,7 +242,7 @@ class TestAsyncSpeech:
         respx_mock.post("/v1/audio/speech").mock(return_value=httpx.Response(200, json={"foo": "bar"}))
         speech_stream = await async_client.audio.speech.create(
             input="input",
-            model="canopylabs/orpheus-3b-0.1-ft",
+            model="hexgrad/Kokoro-82M",
             stream=True,
             voice="voice",
         )
@@ -256,7 +256,7 @@ class TestAsyncSpeech:
         respx_mock.post("/v1/audio/speech").mock(return_value=httpx.Response(200, json={"foo": "bar"}))
         speech_stream = await async_client.audio.speech.create(
             input="input",
-            model="canopylabs/orpheus-3b-0.1-ft",
+            model="hexgrad/Kokoro-82M",
             stream=True,
             voice="voice",
             bit_rate=32000,
@@ -275,7 +275,7 @@ class TestAsyncSpeech:
 
         speech_stream = await async_client.audio.speech.with_raw_response.create(
             input="input",
-            model="canopylabs/orpheus-3b-0.1-ft",
+            model="hexgrad/Kokoro-82M",
             stream=True,
             voice="voice",
         )
@@ -292,7 +292,7 @@ class TestAsyncSpeech:
         respx_mock.post("/v1/audio/speech").mock(return_value=httpx.Response(200, json={"foo": "bar"}))
         async with async_client.audio.speech.with_streaming_response.create(
             input="input",
-            model="canopylabs/orpheus-3b-0.1-ft",
+            model="hexgrad/Kokoro-82M",
             stream=True,
             voice="voice",
         ) as speech_stream:
