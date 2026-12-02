@@ -1068,6 +1068,8 @@ class Jig:
 
         if self.config.deploy.endpoint:
             self.join_endpoint(self.config.deploy.endpoint)
+            # The endpoint's proxy names the deployment, not the endpoint, in the request body.
+            console.print(f'Requests reach the engine with model "{self.name}"; serve that name.')
 
         if detach or no_track:
             console.print_json(openapi_dumps(response).decode("utf-8"))

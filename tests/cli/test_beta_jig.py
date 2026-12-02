@@ -1130,7 +1130,7 @@ class TestJoinEndpoint:
         jig = self._jig(endpoints, _jig_mod.DeployConfig(endpoint="ep_1"))
         _jig_mod.Jig.join_endpoint(jig, "ep_1")
 
-    def test_deploy_joins_the_configured_endpoint(self) -> None:
+    def test_deploy_joins_the_configured_endpoint(self, capsys: pytest.CaptureFixture[str]) -> None:
         joined: list[str] = []
 
         def _noop_track(_response: Any) -> None:
@@ -1160,3 +1160,4 @@ class TestJoinEndpoint:
         )
         _jig_mod.Jig.deploy(cast(Any, jig), existing_image="example.com/acme/app:tag")
         assert joined == ["fern"]
+        assert f'Requests reach the engine with model "{_DEPLOY_NAME}"; serve that name.' in capsys.readouterr().out

@@ -577,7 +577,9 @@ async def _deploy_container(
         payload: dict[str, Any] = {"endpoint": endpoint, "deployment": deployment}
         console.print_json(openapi_dumps(payload).decode("utf-8"))
         return
-    console.print(f"\n[green]√[/green] Deployment {container} added to endpoint {endpoint.name}.\n\n")
+    console.print(f"\n[green]√[/green] Deployment {container} added to endpoint {endpoint.name}.")
+    # The endpoint's proxy names the deployment, not the endpoint, in the request body.
+    console.print(f'Requests reach the engine with model "{container}"; serve that name.\n\n')
     await retrieve(endpoint.id, config=config)
 
 

@@ -78,6 +78,26 @@ class TestDeployContainer:
         assert body["autoscaling"] == {"minReplicas": 1, "maxReplicas": 4}
         assert "model" not in body and "config" not in body and "placement" not in body
 
+    @pytest.mark.respx(base_url=base_url)
+    def test_container_names_the_model_the_engine_serves(
+        self, respx_mock: MockRouter, cli_runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        respx_mock.post("/v2/projects/proj/endpoints").mock(return_value=httpx.Response(200, json=_endpoint_body()))
+        respx_mock.post("/v2/projects/proj/endpoints/ep_1/deployments").mock(
+            return_value=httpx.Response(200, json=_deployment_body())
+        )
+
+        async def _no_retrieve(*_args: Any, **_kwargs: Any) -> None:
+            return None
+
+        monkeypatch.setattr("together.lib.cli.api.endpoints.deploy.retrieve", _no_retrieve)
+        result = cli_runner.invoke(
+            ["endpoints", "deploy", "--project", "proj", "--endpoint", "fern", "--container", "fern-v2"]
+        )
+
+        assert result.exit_code == 0, result.output
+        assert 'Requests reach the engine with model "fern-v2"; serve that name.' in result.output
+
     def test_container_refuses_a_model(self, cli_runner: CliRunner) -> None:
         result = cli_runner.invoke(
             [
