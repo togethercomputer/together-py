@@ -764,8 +764,13 @@ class TestFineTuningDownload:
     @pytest.mark.respx(base_url=base_url)
     def test_download_checkpoint_at_step(self, respx_mock: MockRouter, tmp_path: Path, cli_runner: CliRunner) -> None:
         respx_mock.get("/v1/fine-tunes/ft-abcd-12").mock(return_value=httpx.Response(200, json=_FT_RETRIEVE_BODY))
+        intermediate_at_same_step = {
+            **_FT_CHECKPOINT,
+            "object_id": "ml-intermediate",
+            "object_revision_id": "rv-intermediate",
+        }
         respx_mock.get("/v1/fine-tunes/ft-abcd-12/checkpoints").mock(
-            return_value=httpx.Response(200, json={"data": [_FT_CHECKPOINT]})
+            return_value=httpx.Response(200, json={"data": [intermediate_at_same_step, _FT_CHECKPOINT]})
         )
         registry_download = self._mock_registry_download(respx_mock, b"weights")
 

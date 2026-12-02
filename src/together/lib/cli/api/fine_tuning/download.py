@@ -60,9 +60,11 @@ async def download(
     if checkpoint_step:
         artifact = "adapter" if checkpoint_type == "adapter" else "model"
         checkpoints = await config.client.fine_tuning.list_checkpoints(fine_tune_id)
-        matching = [c for c in checkpoints.data if c.step == checkpoint_step and c.checkpoint == artifact]
-        object_id = matching[0].object_id if matching else None
-        revision_id = matching[0].object_revision_id if matching else None
+        object_id = revision_id = None
+        # The last match wins: at the final step the list has the intermediate save first, then the final checkpoint.
+        for checkpoint in checkpoints.data:
+            if checkpoint.step == checkpoint_step and checkpoint.checkpoint == artifact:
+                object_id, revision_id = checkpoint.object_id, checkpoint.object_revision_id
     elif checkpoint_type == "adapter":
         object_id, revision_id = ft_job.adapter_object_id, ft_job.adapter_object_revision_id
     else:
