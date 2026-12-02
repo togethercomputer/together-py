@@ -4,12 +4,12 @@ import os
 import re
 import json
 import time
-import importlib
+import hashlib
 from typing import cast
 from pathlib import Path
-from unittest.mock import patch
 
 import httpx
+import respx
 import pytest
 from respx import MockRouter
 from respx.models import Call
@@ -25,8 +25,6 @@ def _normalize_cli_help(output: str) -> str:
     # (plain) and human (rich) formatters.
     return " ".join(_ANSI_RE.sub("", output).replace("│", " ").split())
 
-
-_ft_download_mod = importlib.import_module("together.lib.cli.api.fine_tuning.download")
 
 base_url = os.environ.get("TEST_API_BASE_URL", "http://127.0.0.1:4010")
 
@@ -691,83 +689,120 @@ class TestFineTuningModelLimits:
 
 
 class TestFineTuningDownload:
-    @pytest.mark.respx(base_url=base_url)
-    def test_download_invokes_download_manager(
-        self, respx_mock: MockRouter, tmp_path: Path, cli_runner: CliRunner
-    ) -> None:
-        respx_mock.get("/v1/fine-tunes/ft-abcd-12").mock(return_value=httpx.Response(200, json=_FT_RETRIEVE_BODY))
-        out_file = tmp_path / "weights.tar"
-        out_file.write_bytes(b"x")
-
-        class _DM:
-            def __init__(self, _client: object) -> None:
-                pass
-
-            async def download(self, **kwargs: object) -> tuple[str, int]:
-                assert "ft_id=ft-abcd-12" in str(kwargs.get("url", ""))
-                assert "checkpoint=model_output_path" in str(kwargs.get("url", ""))
-                return str(out_file), 1
-
-        with patch.object(_ft_download_mod, "AsyncDownloadManager", _DM):
-            # Full fine-tunes require explicit --checkpoint-type default (CLI default is merged for LoRA).
-            result = cli_runner.invoke(
-                [
-                    "fine-tuning",
-                    "download",
-                    "ft-abcd-12",
-                    "--checkpoint-type",
-                    "default",
-                    "--output-dir",
-                    str(tmp_path),
-                    "--json",
-                ],
+    @staticmethod
+    def _mock_registry_download(respx_mock: MockRouter, content: bytes) -> respx.Route:
+        respx_mock.get("https://storage.example/part-1").mock(return_value=httpx.Response(200, content=content))
+        return respx_mock.post("/v2/projects/proj/models/download").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "revisionId": "rv-1",
+                    "files": [
+                        {
+                            "path": "model.safetensors",
+                            "hash": hashlib.md5(content).hexdigest(),
+                            "sizeBytes": len(content),
+                            "parts": [
+                                {
+                                    "partNumber": 1,
+                                    "sizeBytes": len(content),
+                                    "url": "https://storage.example/part-1",
+                                    "headers": {},
+                                }
+                            ],
+                        }
+                    ],
+                },
             )
-        assert result.exit_code == 0
-        payload = json.loads(result.output.strip())
-        assert payload["id"] == "ft-abcd-12"
-        assert payload["size"] == 1
+        )
 
+    @pytest.mark.parametrize(
+        ("training_type", "checkpoint_type", "object_id"),
+        [
+            ({"type": "Full"}, None, "ml-model"),
+            ({"type": "Lora", "lora_alpha": 16, "lora_r": 8}, None, "ml-model"),
+            ({"type": "Lora", "lora_alpha": 16, "lora_r": 8}, "merged", "ml-model"),
+            ({"type": "Lora", "lora_alpha": 16, "lora_r": 8}, "adapter", "ml-adapter"),
+        ],
+    )
     @pytest.mark.respx(base_url=base_url)
-    def test_download_defaults_to_merged_checkpoint_for_lora_job(
-        self, respx_mock: MockRouter, tmp_path: Path, cli_runner: CliRunner
+    def test_download_final_checkpoint_from_registry(
+        self,
+        respx_mock: MockRouter,
+        tmp_path: Path,
+        cli_runner: CliRunner,
+        training_type: dict[str, object],
+        checkpoint_type: str | None,
+        object_id: str,
     ) -> None:
         respx_mock.get("/v1/fine-tunes/ft-abcd-12").mock(
             return_value=httpx.Response(
                 200,
                 json={
                     **_FT_RETRIEVE_BODY,
-                    "training_type": {
-                        "type": "Lora",
-                        "lora_alpha": 16,
-                        "lora_r": 8,
-                    },
+                    "training_type": training_type,
+                    "model_object_id": "ml-model",
+                    "model_object_revision_id": "rv-model",
+                    "adapter_object_id": "ml-adapter",
+                    "adapter_object_revision_id": "rv-adapter",
                 },
             )
         )
-        out_file = tmp_path / "weights.tar"
-        out_file.write_bytes(b"x")
+        registry_download = self._mock_registry_download(respx_mock, b"weights")
+        type_args = ["--checkpoint-type", checkpoint_type] if checkpoint_type else []
 
-        class _DM:
-            def __init__(self, _client: object) -> None:
-                pass
+        result = cli_runner.invoke(
+            ["fine-tuning", "download", "ft-abcd-12", *type_args, "--output-dir", str(tmp_path), "--json"]
+        )
 
-            async def download(self, **kwargs: object) -> tuple[str, int]:
-                assert "checkpoint=merged" in str(kwargs.get("url", ""))
-                return str(out_file), 1
+        assert result.exit_code == 0, result.output
+        request = json.loads(registry_download.calls.last.request.content)
+        assert request["objectId"] == object_id
+        assert request["revisionId"] == object_id.replace("ml-", "rv-")
+        assert (tmp_path / "model.safetensors").read_bytes() == b"weights"
 
-        with patch.object(_ft_download_mod, "AsyncDownloadManager", _DM):
-            result = cli_runner.invoke(
-                [
-                    "fine-tuning",
-                    "download",
-                    "ft-abcd-12",
-                    "--output-dir",
-                    str(tmp_path),
-                    "--json",
-                ],
+    @pytest.mark.respx(base_url=base_url)
+    def test_download_checkpoint_at_step(self, respx_mock: MockRouter, tmp_path: Path, cli_runner: CliRunner) -> None:
+        respx_mock.get("/v1/fine-tunes/ft-abcd-12").mock(return_value=httpx.Response(200, json=_FT_RETRIEVE_BODY))
+        respx_mock.get("/v1/fine-tunes/ft-abcd-12/checkpoints").mock(
+            return_value=httpx.Response(200, json={"data": [_FT_CHECKPOINT]})
+        )
+        registry_download = self._mock_registry_download(respx_mock, b"weights")
+
+        result = cli_runner.invoke(["fine-tuning", "download", "ft-abcd-12:5", "--output-dir", str(tmp_path), "--json"])
+
+        assert result.exit_code == 0, result.output
+        request = json.loads(registry_download.calls.last.request.content)
+        assert request["objectId"] == "ml-checkpoint"
+        assert request["revisionId"] == "rv-checkpoint"
+
+    @pytest.mark.respx(base_url=base_url)
+    def test_download_fails_when_checkpoint_not_in_registry(
+        self, respx_mock: MockRouter, tmp_path: Path, cli_runner: CliRunner
+    ) -> None:
+        respx_mock.get("/v1/fine-tunes/ft-abcd-12").mock(return_value=httpx.Response(200, json=_FT_RETRIEVE_BODY))
+
+        result = cli_runner.invoke(["fine-tuning", "download", "ft-abcd-12", "--output-dir", str(tmp_path)])
+
+        assert result.exit_code == 1
+        assert "has no model checkpoint in the model registry" in _normalize_cli_help(result.output)
+
+    @pytest.mark.respx(base_url=base_url)
+    def test_download_shows_server_error_message(
+        self, respx_mock: MockRouter, tmp_path: Path, cli_runner: CliRunner
+    ) -> None:
+        respx_mock.get("/v1/fine-tunes/ft-abcd-12").mock(
+            return_value=httpx.Response(
+                404,
+                json={"error": {"message": "Fine-tuning job ft-abcd-12 not found", "type": "invalid_request_error"}},
             )
+        )
 
-        assert result.exit_code == 0
+        result = cli_runner.invoke(["fine-tuning", "download", "ft-abcd-12", "--output-dir", str(tmp_path)])
+
+        assert result.exit_code == 1
+        assert "Fine-tuning job ft-abcd-12 not found" in result.output
+        assert "not in a completed state" not in result.output
 
 
 class TestFineTuningDownloadTokenizedDataset:

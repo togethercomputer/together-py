@@ -6,21 +6,22 @@ from pathlib import Path
 
 from cyclopts import Parameter
 
-from together import APIError, APIStatusError
-from together.lib import AsyncDownloadManager
-from together._utils._json import openapi_dumps
 from together.lib.cli.utils.config import CLIConfigParameter
-from together.lib.cli.utils._console import console
-from together.types.finetune_response import TrainingTypeFullTrainingType, TrainingTypeLoRaTrainingType
+from together.types.finetune_response import TrainingTypeFullTrainingType
+from together.lib.cli.utils._json_mode import exit_with_message
 from together.lib.cli.components.loader import show_loading_status
-from together.lib.cli.components.download_progress import DownloadProgressTracker
+from together.lib.cli.api.models.download import download as download_model
 
 _FT_JOB_WITH_STEP_REGEX = r"^ft-[\dabcdef-]+:\d+$"
 
 
-# TODO: Validate path exists, is not a file, and resolve the path
-#     type=click.Path(exists=True, file_okay=False, resolve_path=True),
-OutputDirParam = Annotated[Optional[Path], Parameter(name=["--output-dir", "-o"], help="Output directory")]
+OutputDirParam = Annotated[
+    Optional[Path],
+    Parameter(
+        name=["--output-dir", "-o"],
+        help="Directory to write the checkpoint files into; defaults to the checkpoint's name",
+    ),
+]
 CheckpointStepParam = Annotated[
     Optional[int],
     Parameter(name=["--checkpoint-step", "-s"], help="Fine-tuning checkpoint to download; defaults to latest if unset"),
@@ -42,70 +43,61 @@ async def download(
     *,
     config: CLIConfigParameter,
 ) -> None:
-    """Download fine-tuning checkpoint."""
+    """Download a fine-tuning checkpoint from the Together model registry."""
     if re.match(_FT_JOB_WITH_STEP_REGEX, fine_tune_id):
-        if checkpoint_step is None:
-            checkpoint_step = int(fine_tune_id.split(":")[1])
-            fine_tune_id = fine_tune_id.split(":")[0]
-        else:
+        if checkpoint_step is not None:
             raise ValueError(
                 f"Fine-tuning job ID {fine_tune_id} contains a colon to specify the step to download, but `checkpoint_step` "
                 "was also set. Remove one of the step specifiers to proceed."
             )
+        fine_tune_id, step_text = fine_tune_id.split(":")
+        checkpoint_step = int(step_text)
 
     ft_job = await show_loading_status(
         "Retrieving fine-tuning job...", config.client.fine_tuning.retrieve(fine_tune_id)
     )
-    loosely_typed_checkpoint_type: str = checkpoint_type or "default"
-    if isinstance(ft_job.training_type, TrainingTypeFullTrainingType):
-        if checkpoint_type is not None and checkpoint_type != "default":
-            raise ValueError("Only DEFAULT checkpoint type is allowed for FullTrainingType")
-        loosely_typed_checkpoint_type = "model_output_path"
-    elif isinstance(ft_job.training_type, TrainingTypeLoRaTrainingType):
-        if checkpoint_type in {None, "default"}:
-            loosely_typed_checkpoint_type = "merged"
 
-        if loosely_typed_checkpoint_type not in {
-            "merged",
-            "adapter",
-        }:
-            raise ValueError(f"Invalid checkpoint type for LoRATrainingType: {checkpoint_type}")
+    # A full fine-tune saves only the model. A LoRA job saves the merged model and the adapter,
+    # and "default" means the merged model.
+    is_full_training = isinstance(ft_job.training_type, TrainingTypeFullTrainingType)
+    if is_full_training and checkpoint_type in {"merged", "adapter"}:
+        raise ValueError("Only DEFAULT checkpoint type is allowed for FullTrainingType")
+    artifact = "adapter" if checkpoint_type == "adapter" else "model"
 
-    remote_name = ft_job.x_model_output_name
-    if remote_name is None:
-        raise ValueError(
-            "Job has no model output name yet. Ensure the job is completed or specify an output path with --output_dir."
+    object_id: str | None = None
+    object_name: str | None = None
+    revision_id: str | None = None
+    # The job holds the registry ids of its final checkpoint; step 0 also means the final one.
+    if not checkpoint_step and artifact == "adapter":
+        object_id = ft_job.adapter_object_id
+        object_name = ft_job.adapter_object_name
+        revision_id = ft_job.adapter_object_revision_id
+    elif not checkpoint_step:
+        object_id = ft_job.api_model_object_id
+        object_name = ft_job.api_model_object_name
+        revision_id = ft_job.api_model_object_revision_id
+    else:
+        checkpoints = await config.client.fine_tuning.list_checkpoints(fine_tune_id)
+        for checkpoint in checkpoints.data:
+            if checkpoint.step != checkpoint_step or checkpoint.checkpoint != artifact:
+                continue
+            object_id = checkpoint.object_id
+            object_name = checkpoint.object_name
+            revision_id = checkpoint.object_revision_id
+
+    if object_id is None:
+        at_step = f" at step {checkpoint_step}" if checkpoint_step else ""
+        message = (
+            f"Fine-tuning job {fine_tune_id} has no {artifact} checkpoint{at_step} in the model registry. "
+            "The job may not be completed yet, or it did not save this checkpoint."
         )
+        exit_with_message(f"[red]Error:[/red] {message}", error=message, diagnostic="Checkpoint not in model registry")
 
-    url = f"/v1/finetune/download?ft_id={fine_tune_id}&checkpoint={loosely_typed_checkpoint_type}"
-    if checkpoint_step is not None:
-        url = f"{url}&checkpoint_step={checkpoint_step}"
-    output: Path | None = output_dir
-
-    try:
-        with DownloadProgressTracker.for_single_file(
-            enabled=not config.json,
-            description=f"Downloading {remote_name}",
-        ) as tracker:
-            file_path, file_size = await AsyncDownloadManager(config.client).download(
-                url=url,
-                output=output,
-                remote_name=ft_job.x_model_output_name,
-                fetch_metadata=True,
-                progress_callback=tracker.as_callback(),
-            )
-
-        if config.json:
-            console.print_json(
-                openapi_dumps(
-                    {"object": "local", "id": fine_tune_id, "filename": str(file_path), "size": file_size}
-                ).decode("utf-8")
-            )
-        else:
-            console.print(f"File saved to {file_path}")
-    except APIStatusError as e:
-        raise APIError(
-            "Training job is not downloadable. This may be because the job is not in a completed state.",
-            request=e.request,
-            body=None,
-        ) from e
+    # Registry names look like "<project_slug>/<name>"; the default directory is the name.
+    default_dir = Path((object_name or object_id).split("/")[-1])
+    await download_model(
+        model_id=object_id,
+        local_path=output_dir or default_dir,
+        revision=revision_id,
+        config=config,
+    )
