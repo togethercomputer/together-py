@@ -144,15 +144,14 @@ def print_models_table(models: list[Model], *, empty_message: str) -> None:
 
 _CONFIG_CHANNEL_LABELS = {
     "CONFIG_CHANNEL_STABLE": "Stable",
-    "CONFIG_CHANNEL_SERVERLESS": "Serverless",
     "CONFIG_CHANNEL_RC": "Release candidate",
 }
 
-_CONFIG_CHANNEL_VALUES = {"stable", "serverless", "rc"}
+_CONFIG_CHANNEL_VALUES = {"stable", "rc"}
 
 
 def config_channel_query(channel: str | None) -> dict[str, str] | None:
-    """Map a ``--channel`` value (stable, serverless, rc) to the ``?channel=`` query parameter.
+    """Map a ``--channel`` value (stable, rc) to the ``?channel=`` query parameter.
 
     ``None`` leaves the server's default. Until the SDK's typed ``channel`` argument is
     generated from the spec, the CLI sends it through ``extra_query``.
@@ -160,12 +159,12 @@ def config_channel_query(channel: str | None) -> dict[str, str] | None:
     if channel is None:
         return None
     if channel not in _CONFIG_CHANNEL_VALUES:
-        raise ValueError(f"unknown channel {channel!r}: want stable, serverless or rc")
+        raise ValueError(f"unknown channel {channel!r}: want stable or rc")
     return {"channel": "CONFIG_CHANNEL_" + channel.upper()}
 
 
 def format_config_channels(model_config: Config) -> str:
-    """Render the release channels a config belongs to, e.g. ``Stable, Serverless``.
+    """Render the release channels a config belongs to, e.g. ``Stable, Release candidate``.
 
     ``channels`` is read off the response as an extra field until the SDK type carries it.
     """

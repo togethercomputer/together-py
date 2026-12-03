@@ -24,11 +24,11 @@ async def list(
     limit: Annotated[Optional[int], Parameter(help="Maximum configs to return")] = None,
     after: AfterParameter = None,
     channel: Annotated[
-        Optional[Literal["stable", "serverless", "rc"]],
+        Optional[Literal["stable", "rc"]],
         Parameter(
             help=(
-                "Release channel to list: stable (what the Model Garden pins), serverless "
-                "(what serverless production serves) or rc (newest certified; internal). "
+                "Release channel to list: stable (what the Model Garden pins) or rc "
+                "(newest certified; internal). "
                 "Omit for the server's default."
             )
         ),

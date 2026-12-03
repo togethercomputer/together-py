@@ -27,17 +27,18 @@ def _config(**overrides: Any) -> Config:
 def test_config_channel_query_maps_the_flag_to_the_enum() -> None:
     assert config_channel_query(None) is None
     assert config_channel_query("stable") == {"channel": "CONFIG_CHANNEL_STABLE"}
-    assert config_channel_query("serverless") == {"channel": "CONFIG_CHANNEL_SERVERLESS"}
     assert config_channel_query("rc") == {"channel": "CONFIG_CHANNEL_RC"}
-    with pytest.raises(ValueError):
-        config_channel_query("nightly")
+    # The public listing rejects the serverless channel, so the CLI never sends it.
+    for unsupported in ("serverless", "nightly"):
+        with pytest.raises(ValueError):
+            config_channel_query(unsupported)
 
 
 def test_format_config_channels_reads_the_membership_label() -> None:
     assert format_config_channels(_config()) == ""
     assert (
-        format_config_channels(_config(channels=["CONFIG_CHANNEL_STABLE", "CONFIG_CHANNEL_SERVERLESS"]))
-        == "Stable, Serverless"
+        format_config_channels(_config(channels=["CONFIG_CHANNEL_STABLE", "CONFIG_CHANNEL_RC"]))
+        == "Stable, Release candidate"
     )
     assert format_config_channels(_config(channels=["CONFIG_CHANNEL_RC"])) == "Release candidate"
     assert format_config_channels(_config(channels=["CONFIG_CHANNEL_NEW"])) == "New"
