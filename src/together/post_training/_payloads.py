@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("together")
 
-_LARGE_PAYLOAD_THRESHOLD = 0.5 * 1024 * 1024  # 0.5 MiB
+_LARGE_PAYLOAD_THRESHOLD = 2 * 1024 * 1024  # 2 MiB
 _MAX_PAYLOAD_SIZE = 5 * 1024**3 - 5 * 1024**2  # 4.995 GiB, R2's single-PUT upload limit
 _VALIDATION_MAX_SEQ_LEN = 8
 # Shape/CSR metadata describes the full tensor, not the truncated validation body.
