@@ -9,7 +9,7 @@ from together import omit
 from together._utils._json import openapi_dumps
 from together.lib.cli.utils.config import CLIConfigParameter
 from together.lib.cli.utils._console import console
-from together.lib.cli.api.models._utils import print_configs_table, config_channel_query
+from together.lib.cli.api.models._utils import config_channel_args, print_configs_table
 from together.lib.cli.components.loader import show_loading_status
 from together.lib.cli.utils._mock_pagination import AfterParameter
 from together.lib.cli.api.endpoints._utils._resolve_model import resolve_model_reference
@@ -37,6 +37,7 @@ async def list(
 ) -> None:
     """List model configs usable by endpoint deployments."""
     reference = await resolve_model_reference(config, model)
+    typed_channel, extra_query = config_channel_args(channel)
     response = await show_loading_status(
         "Loading model configs...",
         config.client.models.configs.list(
@@ -44,9 +45,8 @@ async def list(
             reference_model_id=reference.reference_model_id or omit,
             limit=limit if limit is not None else omit,
             after=after or omit,
-            # The channel rides as a raw query parameter until the SDK's typed
-            # `channel` argument is generated from the spec.
-            extra_query=config_channel_query(channel),
+            channel=typed_channel,
+            extra_query=extra_query,
         ),
     )
 
