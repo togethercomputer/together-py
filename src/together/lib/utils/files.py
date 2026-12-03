@@ -288,6 +288,20 @@ def _check_csv(
             report_dict["message"] = "CSV file is empty or has no header."
             report_dict["is_check_passed"] = False
             return report_dict
+
+        seen_headers: set[str] = set()
+        duplicate_headers: list[str] = []
+        for header in reader.fieldnames:
+            if header in seen_headers and header not in duplicate_headers:
+                duplicate_headers.append(header)
+            seen_headers.add(header)
+        if duplicate_headers:
+            report_dict["load_csv"] = False
+            report_dict["is_check_passed"] = False
+            report_dict["message"] = (
+                f"CSV file contains duplicate header names: {', '.join(duplicate_headers)}."
+            )
+            return report_dict
         idx = -1
 
         try:
