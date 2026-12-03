@@ -6,8 +6,9 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from together import omit
 from together.types.models.config import Config
-from together.lib.cli.api.models._utils import config_channel_query, format_config_channels
+from together.lib.cli.api.models._utils import config_channel_args, config_channel_query, format_config_channels
 from together.lib.cli.api.models.configs.list import list as list_configs
 
 
@@ -34,6 +35,15 @@ def test_config_channel_query_maps_the_flag_to_the_enum() -> None:
             config_channel_query(unsupported)
 
 
+def test_config_channel_args_types_stable_and_queries_the_rest() -> None:
+    assert config_channel_args(None) == (omit, None)
+    assert config_channel_args("stable") == ("CONFIG_CHANNEL_STABLE", None)
+    assert config_channel_args("rc") == (omit, {"channel": "CONFIG_CHANNEL_RC"})
+    # The public listing rejects the serverless channel, so the CLI never sends it.
+    with pytest.raises(ValueError):
+        config_channel_args("serverless")
+
+
 def test_format_config_channels_reads_the_membership_label() -> None:
     assert format_config_channels(_config()) == ""
     assert (
@@ -45,7 +55,7 @@ def test_format_config_channels_reads_the_membership_label() -> None:
 
 
 @pytest.mark.asyncio
-async def test_list_sends_the_channel_as_a_query_parameter(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_list_passes_the_channel_as_typed_argument_or_query(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         "together.lib.cli.api.models.configs.list.resolve_model_reference",
         AsyncMock(return_value=SimpleNamespace(reference_model=None, reference_model_id="ml_1")),
@@ -57,7 +67,16 @@ async def test_list_sends_the_channel_as_a_query_parameter(monkeypatch: pytest.M
     )
 
     await list_configs("ml_1", channel="stable", config=config)
-    assert config.client.models.configs.list.call_args.kwargs["extra_query"] == {"channel": "CONFIG_CHANNEL_STABLE"}
+    kwargs = config.client.models.configs.list.call_args.kwargs
+    assert kwargs["channel"] == "CONFIG_CHANNEL_STABLE"
+    assert kwargs["extra_query"] is None
+
+    await list_configs("ml_1", channel="rc", config=config)
+    kwargs = config.client.models.configs.list.call_args.kwargs
+    assert kwargs["channel"] is omit
+    assert kwargs["extra_query"] == {"channel": "CONFIG_CHANNEL_RC"}
 
     await list_configs("ml_1", config=config)
-    assert config.client.models.configs.list.call_args.kwargs["extra_query"] is None
+    kwargs = config.client.models.configs.list.call_args.kwargs
+    assert kwargs["channel"] is omit
+    assert kwargs["extra_query"] is None
