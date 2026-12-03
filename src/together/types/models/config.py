@@ -1,6 +1,7 @@
 # File generated from our OpenAPI spec by Stainless. See CONTRIBUTING.md for details.
 
 from typing import List, Optional
+from typing_extensions import Literal
 
 from pydantic import Field as FieldInfo
 
@@ -39,6 +40,13 @@ class Config(BaseModel):
 
     selectors: List[Selector]
     """Hardware and runtime selectors used to place and configure replicas."""
+
+    channels: Optional[List[Literal["CONFIG_CHANNEL_STABLE", "CONFIG_CHANNEL_RC"]]] = None
+    """Release channels the revision belongs to, regardless of which channel was
+    listed.
+
+    `CONFIG_CHANNEL_RC` marks the newest certified revision of its config.
+    """
 
     draft_model: Optional[str] = FieldInfo(alias="draftModel", default=None)
     """

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing_extensions import Annotated, TypedDict
+from typing_extensions import Literal, Annotated, TypedDict
 
 from ..._utils import PropertyInfo
 
@@ -15,6 +15,15 @@ class ConfigListParams(TypedDict, total=False):
 
     after: str
     """Cursor from a previous list response."""
+
+    channel: Literal["CONFIG_CHANNEL_STABLE"]
+    """Release channel to list.
+
+    `CONFIG_CHANNEL_STABLE` lists each Model Garden profile's pinned revision, plus
+    the newest certified revision of configs the Garden never pins; the first page
+    carries every pinned row on top of `limit`, so later pages may run short. When
+    omitted, lists the newest certified revision of each config.
+    """
 
     limit: int
     """Maximum number of results to return."""

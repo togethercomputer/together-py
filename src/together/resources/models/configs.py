@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing_extensions import Literal
+
 import httpx
 
 from ..._types import Body, Omit, Query, Headers, NotGiven, omit, not_given
@@ -90,6 +92,7 @@ class ConfigsResource(SyncAPIResource):
         *,
         project_id: str | None = None,
         after: str | Omit = omit,
+        channel: Literal["CONFIG_CHANNEL_STABLE"] | Omit = omit,
         limit: int | Omit = omit,
         reference_model: str | Omit = omit,
         reference_model_id: str | Omit = omit,
@@ -112,6 +115,12 @@ class ConfigsResource(SyncAPIResource):
           project_id: Project identifier.
 
           after: Cursor from a previous list response.
+
+          channel: Release channel to list. `CONFIG_CHANNEL_STABLE` lists each Model Garden
+              profile's pinned revision, plus the newest certified revision of configs the
+              Garden never pins; the first page carries every pinned row on top of `limit`, so
+              later pages may run short. When omitted, lists the newest certified revision of
+              each config.
 
           limit: Maximum number of results to return.
 
@@ -144,6 +153,7 @@ class ConfigsResource(SyncAPIResource):
                 query=maybe_transform(
                     {
                         "after": after,
+                        "channel": channel,
                         "limit": limit,
                         "reference_model": reference_model,
                         "reference_model_id": reference_model_id,
@@ -223,6 +233,7 @@ class AsyncConfigsResource(AsyncAPIResource):
         *,
         project_id: str | None = None,
         after: str | Omit = omit,
+        channel: Literal["CONFIG_CHANNEL_STABLE"] | Omit = omit,
         limit: int | Omit = omit,
         reference_model: str | Omit = omit,
         reference_model_id: str | Omit = omit,
@@ -245,6 +256,12 @@ class AsyncConfigsResource(AsyncAPIResource):
           project_id: Project identifier.
 
           after: Cursor from a previous list response.
+
+          channel: Release channel to list. `CONFIG_CHANNEL_STABLE` lists each Model Garden
+              profile's pinned revision, plus the newest certified revision of configs the
+              Garden never pins; the first page carries every pinned row on top of `limit`, so
+              later pages may run short. When omitted, lists the newest certified revision of
+              each config.
 
           limit: Maximum number of results to return.
 
@@ -277,6 +294,7 @@ class AsyncConfigsResource(AsyncAPIResource):
                 query=maybe_transform(
                     {
                         "after": after,
+                        "channel": channel,
                         "limit": limit,
                         "reference_model": reference_model,
                         "reference_model_id": reference_model_id,

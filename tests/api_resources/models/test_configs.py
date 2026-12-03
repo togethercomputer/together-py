@@ -78,6 +78,7 @@ class TestConfigs:
         config = client.models.configs.list(
             project_id="projectId",
             after="after",
+            channel="CONFIG_CHANNEL_STABLE",
             limit=0,
             reference_model="referenceModel",
             reference_model_id="referenceModelId",
@@ -181,6 +182,7 @@ class TestAsyncConfigs:
         config = await async_client.models.configs.list(
             project_id="projectId",
             after="after",
+            channel="CONFIG_CHANNEL_STABLE",
             limit=0,
             reference_model="referenceModel",
             reference_model_id="referenceModelId",
