@@ -291,7 +291,7 @@ async def _download_model_files(
         await config.client.post(
             path_template(
                 "/v2/projects/{project_id}/models/download",
-                project_id=config.project_id,
+                project_id=config.client.project_id,
             ),
             cast_to=object,
             body=body,
