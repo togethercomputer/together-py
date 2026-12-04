@@ -1,5 +1,34 @@
 # Changelog
 
+## [3.7.0](https://github.com/togethercomputer/together-py/compare/v3.6.0...v3.7.0) (2026-12-04)
+
+
+### Features
+
+* **cli:** `tg models configs ls --channel` and a Channels column [MLE-9331] ([419a990](https://github.com/togethercomputer/together-py/commit/419a990f368dd850e1c7f9ba590c7baf5c78d6ea))
+* **cli:** tg models configs ls --channel and a Channels column ([#203](https://github.com/togethercomputer/together-py/issues/203)) ([419a990](https://github.com/togethercomputer/together-py/commit/419a990f368dd850e1c7f9ba590c7baf5c78d6ea))
+* **configs:** add release channel filter and membership to model config listing ([285a912](https://github.com/togethercomputer/together-py/commit/285a9125862f3bc1e216ceee57c007ac14e91ee2))
+* **files:** document account standing errors on file upload ([3d8342a](https://github.com/togethercomputer/together-py/commit/3d8342a42b591e8131d22ba4c08543b99f296f57))
+* **fine-tuning:** Update CLI download command to download checkpoints from the model registry ([#704](https://github.com/togethercomputer/together-py/issues/704)) ([abaeb62](https://github.com/togethercomputer/together-py/commit/abaeb6200c7b3a8ade136664eecbd4c2ceb5f948))
+* **responses:** add OpenAI Responses API endpoint spec ([8ab2879](https://github.com/togethercomputer/together-py/commit/8ab2879ef41a3cb54c01fa3af7cd11bdb27f1834))
+
+
+### Bug Fixes
+
+* **cli:** drop the serverless config channel option ([#206](https://github.com/togethercomputer/together-py/issues/206)) ([bc426fe](https://github.com/togethercomputer/together-py/commit/bc426fee2e2d42cb83e8b8f19652de94ceedc899))
+* **cli:** drop the serverless config channel option [MLE-9331] ([bc426fe](https://github.com/togethercomputer/together-py/commit/bc426fee2e2d42cb83e8b8f19652de94ceedc899))
+
+
+### Performance Improvements
+
+* **rl:** send operation requests up to 2 MiB directly ([#205](https://github.com/togethercomputer/together-py/issues/205)) ([bea65c7](https://github.com/togethercomputer/together-py/commit/bea65c7bf9e9317fb79000fbb78157fb75d87c9d))
+
+
+### Documentation
+
+* remove deprecated Orpheus model from speech schema (MLE-9662) ([#829](https://github.com/togethercomputer/together-py/issues/829)) ([a2b4187](https://github.com/togethercomputer/together-py/commit/a2b418793c34d17abf7908083f79de1d9f93b60b))
+* **responses:** shorten the stateless note on create response ([65d8e84](https://github.com/togethercomputer/together-py/commit/65d8e8404dcad35be2ff02d7c2085e291b496a92))
+
 ## [3.6.0](https://github.com/togethercomputer/together-py/compare/v3.5.0...v3.6.0) (2026-12-01)
 
 
