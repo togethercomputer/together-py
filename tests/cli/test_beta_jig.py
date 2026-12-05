@@ -178,8 +178,9 @@ class TestBetaJigSecretsSet:
             )
         assert "Created secret apikey" in result.output
         assert "will expire and be permanently deleted at" in result.output
-        raw = cast(Call, post.calls[0]).request.content.decode()
-        body = json.loads(raw)
+        request = cast(Call, post.calls[0]).request
+        assert request.headers["X-Together-Client"] == "cli"
+        body = json.loads(request.content)
         assert body["name"] == scoped
         assert body["value"] == "secret-val"
         assert body["description"] == "d1"
@@ -1015,7 +1016,7 @@ class TestBetaJigS3Volumes:
         assert "Updated volume weights to version 3" in result.output
         assert "Volume weights v3 is ready" in result.output
         assert cast(Call, polls.calls[0]).request.url.params["version"] == "3"
-        assert prewarm.called
+        assert cast(Call, prewarm.calls[0]).request.headers["X-Together-Client"] == "cli"
         assert result.exit_code == 0
 
     @pytest.mark.respx(base_url=base_url)

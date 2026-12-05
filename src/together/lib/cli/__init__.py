@@ -35,7 +35,7 @@ from together.lib.cli.utils._debug import (
     setup_cli_debug_logging,
     install_http_debug_hooks,
 )
-from together.lib.cli.utils.config import CLIConfig
+from together.lib.cli.utils.config import CLI_REQUEST_HEADERS, CLIConfig
 from together.lib.cli.utils._prompt import PromptParameter
 from together.lib.cli.utils._whoami import project_of
 from together.lib.cli.utils._console import CliBrokenPipeError, console
@@ -246,6 +246,7 @@ def _create_client(
                 timeout=timeout,
                 max_retries=max_retries if max_retries is not None else 0,
                 project_id=project_id,
+                default_headers=CLI_REQUEST_HEADERS.copy(),
             )
         except Exception as e:
             if "api_key" in str(e):
@@ -256,6 +257,7 @@ def _create_client(
                     timeout=timeout,
                     max_retries=max_retries if max_retries is not None else 0,
                     project_id=project_id,
+                    default_headers=CLI_REQUEST_HEADERS.copy(),
                 )
             else:
                 raise e
