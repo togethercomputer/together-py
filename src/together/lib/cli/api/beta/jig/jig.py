@@ -36,7 +36,7 @@ from together._exceptions import APIError, NotFoundError, AuthenticationError
 from together._utils._json import openapi_dumps
 from together.lib.cli.utils._exit import CliDiagnosticExit
 from together.lib.cli.utils._debug import is_enabled
-from together.lib.cli.utils.config import CLIConfig, CLIConfigParameter
+from together.lib.cli.utils.config import CLI_REQUEST_HEADERS, CLIConfig, CLIConfigParameter
 from together.types.beta.deployment import Deployment
 from together.types.beta.jig.volume import Volume
 from together.lib.cli.utils._console import console
@@ -1311,12 +1311,14 @@ TomlConfigParameter = Annotated[
 
 
 def _sync_together_from_config(config: CLIConfig) -> Together:
-    return Together(
+    client = Together(
         api_key=config.client.api_key,
         base_url=str(config.client.base_url),
         timeout=config.client.timeout,
         max_retries=config.client.max_retries,
     )
+    client._client.headers.update(CLI_REQUEST_HEADERS)
+    return client
 
 
 def _print_json_cli_result(result: Any) -> None:

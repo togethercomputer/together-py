@@ -5,6 +5,8 @@ from cyclopts import Parameter
 
 from together import AsyncTogether
 
+CLI_REQUEST_HEADERS = {"X-Together-Client": "cli"}
+
 
 class CLIConfig:
     client: AsyncTogether

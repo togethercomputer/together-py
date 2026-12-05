@@ -8,7 +8,9 @@ import httpx
 import pytest
 from respx import MockRouter
 
+from together import Together
 from tests.cli.utils import CliRunner
+from together._version import __version__
 
 base_url = os.environ.get("TEST_API_BASE_URL", "http://127.0.0.1:4010")
 
@@ -23,6 +25,24 @@ def _whoami_body() -> dict[str, object]:
 
 
 class TestWhoami:
+    @pytest.mark.respx(base_url=base_url)
+    def test_cli_sends_client_marker(self, respx_mock: MockRouter, cli_runner: CliRunner) -> None:
+        whoami = respx_mock.get("/v3/whoami").mock(return_value=httpx.Response(200, json=_whoami_body()))
+
+        result = cli_runner.invoke(["whoami", "--json"])
+
+        assert result.exit_code == 0, result.output
+        assert whoami.call_count == 1
+        cli_headers = whoami.calls.last.request.headers
+        assert cli_headers["X-Together-Client"] == "cli"
+        assert cli_headers["X-Stainless-Package-Version"] == __version__
+
+        with Together(base_url=base_url, api_key="test-key") as client:
+            client.whoami()
+
+        assert whoami.call_count == 2
+        assert "X-Together-Client" not in whoami.calls.last.request.headers
+
     @pytest.mark.respx(base_url=base_url)
     def test_whoami_json(self, respx_mock: MockRouter, cli_runner: CliRunner) -> None:
         respx_mock.get("/v3/whoami").mock(return_value=httpx.Response(200, json=_whoami_body()))
