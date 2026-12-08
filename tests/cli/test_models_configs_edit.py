@@ -83,11 +83,15 @@ class TestParse:
         "text, message",
         [
             ("tensorrt:\n  x: 1\n", "unknown engine"),
-            ("  mem_fraction_static: 0.9\n", "outside an engine section"),
+            ("mem_fraction_static: 0.9\n", "unknown engine 'mem_fraction_static'"),
             ("sglang:\n  enable_mixed_chunk: false\n", "turning a boolean off"),
             ("sglang:\n  context_length:\n", "no value"),
-            ("sglang:\n  a: 1\n  a: 2\n", "more than once"),
-            ("sglang: 1\n", "expected an engine section"),
+            ("sglang:\n  a: 1\n  a: 2\n", "line 3: a is set more than once"),
+            ("sglang:\n  a: 1\nsglang:\n  b: 2\n", "sglang is set more than once"),
+            ("sglang: 1\n", "expected `name: value` lines"),
+            ("- sglang\n", "expected an engine section"),
+            ("sglang:\n  a: [1, 2]\n", "expected a single value"),
+            ("sglang:\n  a: 1\n b: 2\n", "not valid YAML"),
         ],
     )
     def test_refuses(self, text: str, message: str) -> None:
@@ -96,6 +100,12 @@ class TestParse:
 
     def test_quoted_value_and_trailing_comment(self) -> None:
         assert parse_params("smg:\n  policy: 'cache_aware'  # default\n") == {("smg", "policy"): "cache_aware"}
+
+    def test_values_keep_the_text_written(self) -> None:
+        assert parse_params("sglang:\n  mem_fraction_static: 0.90\n  chunked_prefill_size: -1\n") == {
+            ("sglang", "mem_fraction_static"): "0.90",
+            ("sglang", "chunked_prefill_size"): "-1",
+        }
 
     def test_set_keeps_other_parameters(self) -> None:
         base = {("sglang", "mem_fraction_static"): "0.9"}
@@ -208,7 +218,9 @@ class TestEdit:
             "# ERROR: engine_parameters: sglang parameter mem_fraction_static: 0.99 is out of range"
         )
         assert "mem_fraction_static: 0.99" in shown[1], "the reopened file keeps what was typed"
-        assert "new revision" in result.output
+        assert "new config in your project" in result.output, (
+            "deriving from a certified config makes a new config, even for its owner"
+        )
 
     @pytest.mark.respx(base_url=base_url)
     def test_set_skips_the_editor_and_keeps_other_parameters(
@@ -239,6 +251,22 @@ class TestEdit:
             {"engineType": SMG, "name": "policy", "value": "round_robin"},
         ]
         assert json.loads(result.output)["id"] == "cr_new"
+
+    @pytest.mark.respx(base_url=base_url)
+    def test_re_editing_a_derived_config_is_a_new_revision(self, respx_mock: MockRouter, cli_runner: CliRunner) -> None:
+        respx_mock.get("/v2/projects/proj/configs/cr_mine").mock(
+            return_value=httpx.Response(200, json=_config("cr_mine", project="proj", baseConfig="cr_root"))
+        )
+        respx_mock.post("/v2/projects/proj/configs").mock(
+            return_value=httpx.Response(200, json=_config("cr_next", project="proj", baseConfig="cr_root"))
+        )
+
+        result = cli_runner.invoke(
+            ["models", "configs", "edit", "cr_mine", "--set", "sglang.context_length=16384", "--no-json"]
+        )
+
+        assert result.exit_code == 0, result.output
+        assert "new revision of cr_mine" in result.output
 
     @pytest.mark.respx(base_url=base_url, assert_all_called=False)
     def test_non_interactive_without_set_is_refused(self, respx_mock: MockRouter, cli_runner: CliRunner) -> None:

@@ -7,13 +7,12 @@ than through the SDK.
 from __future__ import annotations
 
 import os
-import re
 import shlex
 import asyncio
 import tempfile
 import subprocess
 from typing import Any, Dict, List, Tuple, Optional, Sequence, cast
-from typing_extensions import Annotated
+from typing_extensions import Annotated, override
 
 from cyclopts import Parameter, CycloptsError
 
@@ -31,9 +30,6 @@ _ENGINE_WORD = {v: k for k, v in _ENGINE_TYPE.items()}
 
 # One parameter: (engine, name) -> value; a boolean turned on has value "".
 Params = Dict[Tuple[str, str], str]
-
-_SECTION_RE = re.compile(r"^([A-Za-z0-9_]+)\s*:\s*(\{\s*\})?\s*$")
-_ENTRY_RE = re.compile(r"^\s+([A-Za-z0-9_.\-]+)\s*:\s*(.*?)\s*$")
 
 
 class ParamsError(ValueError):
@@ -57,12 +53,7 @@ def params_to_api(params: Params) -> List[Dict[str, str]]:
     ]
 
 
-def _parse_value(engine: str, name: str, raw: str) -> str:
-    value = raw
-    if " #" in value:
-        value = value.split(" #", 1)[0].rstrip()
-    if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
-        return value[1:-1]
+def _parse_value(engine: str, name: str, value: str) -> str:
     if value.lower() in ("true", "yes", "on"):
         return ""
     if value.lower() in ("false", "no", "off"):
@@ -74,33 +65,50 @@ def _parse_value(engine: str, name: str, raw: str) -> str:
     return value
 
 
+def _load_yaml(text: str) -> object:
+    try:
+        import yaml
+    except ImportError as e:
+        raise CycloptsError("Editing engine parameters needs PyYAML: pip install 'together[cli]'") from e
+
+    # Every scalar stays the text the user wrote, so 0.90 isn't read back as 0.9;
+    # a key written twice is refused rather than the last one winning.
+    class Loader(yaml.BaseLoader):
+        @override
+        def construct_mapping(self, node: Any, deep: bool = False) -> Dict[Any, Any]:
+            seen: set[object] = set()
+            for key_node, _ in node.value:
+                key = cast(object, self.construct_object(key_node, deep=deep))  # pyright: ignore[reportUnknownMemberType]
+                if key in seen:
+                    raise ParamsError(f"line {key_node.start_mark.line + 1}: {key} is set more than once")
+                seen.add(key)
+            return cast(Dict[Any, Any], super().construct_mapping(node, deep=deep))
+
+    try:
+        return yaml.load(text, Loader=Loader)
+    except yaml.YAMLError as e:
+        raise ParamsError(f"not valid YAML: {e}") from e
+
+
 def parse_params(text: str) -> Params:
     """Read the editor's YAML: a section per engine, a `name: value` line per parameter."""
+    doc = _load_yaml(text)
+    if doc in (None, ""):
+        return {}
+    if not isinstance(doc, dict):
+        raise ParamsError("expected an engine section (sglang:, vllm: or smg:)")
     out: Params = {}
-    engine: Optional[str] = None
-    for lineno, line in enumerate(text.splitlines(), start=1):
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
+    for engine, section in cast(Dict[str, object], doc).items():
+        if engine not in ENGINES:
+            raise ParamsError(f"unknown engine {engine!r}; use sglang, vllm or smg")
+        if section in (None, ""):
             continue
-        if not line[0].isspace():
-            m = _SECTION_RE.match(line)
-            if not m:
-                raise ParamsError(
-                    f"line {lineno}: expected an engine section (sglang:, vllm: or smg:), got {stripped!r}"
-                )
-            engine = m.group(1)
-            if engine not in ENGINES:
-                raise ParamsError(f"line {lineno}: unknown engine {engine!r}; use sglang, vllm or smg")
-            continue
-        m = _ENTRY_RE.match(line)
-        if not m:
-            raise ParamsError(f"line {lineno}: expected `name: value`, got {stripped!r}")
-        if engine is None:
-            raise ParamsError(f"line {lineno}: {m.group(1)!r} is outside an engine section")
-        name = m.group(1)
-        if (engine, name) in out:
-            raise ParamsError(f"line {lineno}: {engine}.{name} is set more than once")
-        out[(engine, name)] = _parse_value(engine, name, m.group(2))
+        if not isinstance(section, dict):
+            raise ParamsError(f"{engine}: expected `name: value` lines under it")
+        for name, value in cast(Dict[str, object], section).items():
+            if not isinstance(value, str):
+                raise ParamsError(f"{engine}.{name}: expected a single value")
+            out[(engine, name)] = _parse_value(engine, name, value)
     return out
 
 
@@ -248,7 +256,9 @@ async def edit(
         console.print_json(openapi_dumps(created).decode("utf-8"))
         return
     new_id = created.get("id", "")
-    if created.get("projectId") == base.get("projectId"):
+    # Re-editing a derived config adds a revision to it; deriving from a
+    # certified config always makes a new one.
+    if base_config and created.get("projectId") == base.get("projectId"):
         console.print(f"Created [primary]{new_id}[/primary], a new revision of {id}'s config.")
     else:
         console.print(f"Created [primary]{new_id}[/primary], a new config in your project based on {id}.")
