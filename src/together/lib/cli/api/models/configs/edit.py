@@ -132,7 +132,8 @@ def render_params(config_id: str, base_config: Optional[str], params: Params) ->
     derived = f", derived from certified config {base_config}" if base_config else ""
     lines += [
         f"# Engine parameters for a new config based on {config_id}{derived}.",
-        "# One section per engine, one `name: value` line per parameter; `true` turns a boolean on.",
+        "# One section per engine (sglang:, vllm: or smg:), one indented `name: value` line per",
+        "# parameter; `true` turns a boolean on.",
         "# The parameters here are the whole set: anything you remove goes back to the certified config's value.",
         f"# Parameters you can set: {README_URL}",
         "# Save unchanged, or quit without saving, to cancel.",
@@ -140,6 +141,8 @@ def render_params(config_id: str, base_config: Optional[str], params: Params) ->
     ]
     for engine in ENGINES:
         entries = sorted((name, value) for (e, name), value in params.items() if e == engine)
+        if not entries:
+            continue
         lines.append(f"{engine}:")
         for name, value in entries:
             lines.append(f"  {name}: {'true' if value == '' else value}")

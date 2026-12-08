@@ -75,6 +75,12 @@ class TestParse:
         assert README_URL in text
         assert "enable_mixed_chunk: true" in text
         assert parse_params(text) == params
+        assert "\nvllm:" not in text, "an engine with no parameters gets no section"
+
+    def test_no_parameters_starts_blank(self) -> None:
+        text = render_params("cr_1", None, {})
+        assert all(line.startswith("#") or not line for line in text.splitlines())
+        assert parse_params(text) == {}
 
     def test_empty_file_is_no_parameters(self) -> None:
         assert parse_params("# nothing\nsglang:\nvllm: {}\n") == {}
