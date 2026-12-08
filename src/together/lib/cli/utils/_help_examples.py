@@ -456,6 +456,20 @@ MODELS_CONFIGS_HELP_EXAMPLES = """[dim]Examples:[/dim]
 [dim]-[/dim] Inspect a config's selectors and certifications:
   [primary]tg models configs get cr_xxxxxxxxxxxx[/primary]
   [primary]tg models configs cr_xxxxxxxxxxxx[/primary]
+
+[dim]-[/dim] Make a config with your own engine parameters:
+  [primary]tg models configs edit cr_xxxxxxxxxxxx[/primary]
+"""
+
+MODELS_CONFIGS_EDIT_HELP_EXAMPLES = """[dim]Examples:[/dim]
+[dim]-[/dim] Edit the engine parameters in your editor ($VISUAL or $EDITOR):
+  [primary]tg models configs edit cr_xxxxxxxxxxxx[/primary]
+
+[dim]-[/dim] Set parameters without an editor:
+  [primary]tg models configs edit cr_xxxxxxxxxxxx \\
+    --set sglang.mem_fraction_static=0.9 --set smg.policy=round_robin[/primary]
+
+[dim]-[/dim] The parameters you can set: ENGINE_PARAMETERS.md in the together-py repository.
 """
 
 MODELS_UPDATE_HELP_EXAMPLES = """[dim]Examples:[/dim]

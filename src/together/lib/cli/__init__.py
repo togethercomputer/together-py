@@ -91,6 +91,7 @@ from together.lib.cli.utils._help_examples import (
     JIG_VOLUMES_CREATE_HELP_EXAMPLES,
     JIG_VOLUMES_UPDATE_HELP_EXAMPLES,
     FINE_TUNING_PREVIEW_HELP_EXAMPLES,
+    MODELS_CONFIGS_EDIT_HELP_EXAMPLES,
     TRAINING_FP4_CREATE_HELP_EXAMPLES,
     FINE_TUNING_DOWNLOAD_HELP_EXAMPLES,
     CLUSTERS_REMEDIATIONS_HELP_EXAMPLES,
@@ -950,6 +951,12 @@ models_configs_app.command(
 )
 # Explicit `retrieve` stays registered (hidden) for `tg models configs retrieve …`.
 models_configs_app.command((f"{_CLI}.models.configs.retrieve:retrieve"), show=False)
+models_configs_app.command(
+    (f"{_CLI}.models.configs.edit:edit"),
+    name="edit",
+    help="Create a config with engine parameters set on a certified one",
+    help_epilogue=MODELS_CONFIGS_EDIT_HELP_EXAMPLES,
+)
 # Implicit list keeps `tg models configs <model>` working as it did before this
 # became a sub-app. `tg models configs cr_...` resolves to retrieve through
 # _preparse_tokens (which also handles leading global flags).
