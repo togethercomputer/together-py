@@ -149,7 +149,34 @@ def parse_set(assignments: Sequence[str], base: Params) -> Params:
     return out
 
 
-def render_params(config_id: str, base_config: Optional[str], params: Params) -> str:
+def command_lines(commands: Optional[Sequence[Dict[str, Any]]]) -> List[str]:
+    """Each engine container's command line, one line per run of plain words
+    and a script's lines indented under its word."""
+    out: List[str] = []
+    for c in commands or []:
+        out.append(f"{c.get('component') or 'engine'}:")
+        raw = cast(List[object], [*(c.get("command") or []), *(c.get("args") or [])])
+        words = [str(w) for w in raw]
+        run: List[str] = []
+        for w in words:
+            if "\n" in w:
+                if run:
+                    out.append("  " + " ".join(run))
+                    run = []
+                out += ["    " + line for line in w.rstrip("\n").splitlines()]
+            else:
+                run.append(w)
+        if run:
+            out.append("  " + " ".join(run))
+    return out
+
+
+def render_params(
+    config_id: str,
+    base_config: Optional[str],
+    params: Params,
+    commands: Optional[Sequence[Dict[str, Any]]] = None,
+) -> str:
     lines: List[str] = []
     derived = f", derived from certified config {base_config}" if base_config else ""
     lines += [
@@ -159,8 +186,12 @@ def render_params(config_id: str, base_config: Optional[str], params: Params) ->
         "# The parameters here are the whole set: anything you remove goes back to the certified config's value.",
         f"# Parameters you can set: {README_URL}",
         "# Save unchanged, or quit without saving, to cancel.",
-        "",
     ]
+    current = command_lines(commands)
+    if current:
+        lines += ["#", "# The engine runs this now ($(...) values are filled in at deploy time):"]
+        lines += ["#   " + line for line in current]
+    lines.append("")
     for engine in ENGINES:
         entries = sorted((name, value) for (e, name), value in params.items() if e == engine)
         if not entries:
@@ -260,7 +291,7 @@ async def edit(
     else:
         if config.non_interactive:
             raise CycloptsError("Editing opens an editor; pass --set engine.name=value in non-interactive mode.")
-        text = render_params(id, base_config, current)
+        text = render_params(id, base_config, current, base.get("engineCommands"))
         while True:
             edited = await asyncio.to_thread(run_editor, text)
             if edited == text:
@@ -287,6 +318,10 @@ async def edit(
         console.print(f"Created [primary]{new_id}[/primary], a new revision of {id}'s config.")
     else:
         console.print(f"Created [primary]{new_id}[/primary], a new config in your project based on {id}.")
+    rendered = command_lines(created.get("engineCommands"))
+    if rendered:
+        console.print("The engine will run:")
+        console.print("\n".join("  " + line for line in rendered), markup=False, highlight=False)
     console.print(
         f"Deploy it by passing [primary]--config {new_id}[/primary] to [primary]tg endpoints deploy[/primary]."
     )

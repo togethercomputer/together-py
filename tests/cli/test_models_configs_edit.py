@@ -18,6 +18,7 @@ from together.lib.cli.api.models.configs.edit import (
     parse_set,
     with_error,
     parse_params,
+    command_lines,
     render_params,
 )
 
@@ -131,6 +132,28 @@ class TestParse:
         text = render_params("cr_1", None, {("vllm", "pooler_config"): '{"pooling_type": "MEAN"}'})
         assert '  pooler_config: {"pooling_type": "MEAN"}\n' in text
 
+    def test_command_lines_indent_a_script(self) -> None:
+        commands = [
+            {
+                "component": "engine",
+                "command": ["bash", "-c", "set -e\nexec vllm serve /m\n", "bash"],
+                "args": ["--served-model-name", "$(SERVED_MODEL_NAME)"],
+            }
+        ]
+        assert command_lines(commands) == [
+            "engine:",
+            "  bash -c",
+            "    set -e",
+            "    exec vllm serve /m",
+            "  bash --served-model-name $(SERVED_MODEL_NAME)",
+        ]
+
+    def test_current_command_is_a_comment(self) -> None:
+        params = {("vllm", "gpu_memory_utilization"): "0.9"}
+        text = render_params("cr_1", None, params, [{"component": "engine", "command": ["vllm", "serve"]}])
+        assert "#   engine:\n#     vllm serve\n" in text
+        assert parse_params(text) == params
+
     def test_set_keeps_other_parameters(self) -> None:
         base = {("sglang", "mem_fraction_static"): "0.9"}
         assert parse_set(["smg.policy=random", "sglang.enable_mixed_chunk"], base) == {
@@ -151,9 +174,15 @@ class TestEdit:
     @pytest.mark.respx(base_url=base_url)
     @pytest.mark.usefixtures("interactive")
     def test_editor_creates_a_new_config(self, respx_mock: MockRouter, cli_runner: CliRunner, tmp_path: Path) -> None:
-        respx_mock.get("/v2/projects/proj/configs/cr_1").mock(return_value=httpx.Response(200, json=_config()))
+        before = [{"component": "engine", "args": ["--mem-fraction-static", "0.85"]}]
+        after = [{"component": "engine", "args": ["--mem-fraction-static", "0.9", "--enable-mixed-chunk"]}]
+        respx_mock.get("/v2/projects/proj/configs/cr_1").mock(
+            return_value=httpx.Response(200, json=_config(engineCommands=before))
+        )
         create = respx_mock.post("/v2/projects/proj/configs").mock(
-            return_value=httpx.Response(200, json=_config("cr_new", project="proj", baseConfig="cr_1"))
+            return_value=httpx.Response(
+                200, json=_config("cr_new", project="proj", baseConfig="cr_1", engineCommands=after)
+            )
         )
         cli_runner.env["EDITOR"] = str(
             _fake_editor(tmp_path, "sglang:\n  mem_fraction_static: 0.9\n  enable_mixed_chunk: true\n")
@@ -172,7 +201,10 @@ class TestEdit:
         }
         assert "cr_new" in result.output
         assert "new config in your project" in result.output
-        assert README_URL in (tmp_path / "shown0").read_text()
+        assert "--mem-fraction-static 0.9 --enable-mixed-chunk" in result.output, "the rendered command is printed"
+        shown = (tmp_path / "shown0").read_text()
+        assert README_URL in shown
+        assert "#     --mem-fraction-static 0.85\n" in shown, "the editor shows the command the engine runs now"
 
     @pytest.mark.respx(base_url=base_url, assert_all_called=False)
     @pytest.mark.usefixtures("interactive")
