@@ -112,7 +112,13 @@ Methods:
 Types:
 
 ```python
-from together.types.organization import BillingUsageLineItem, BillingUsageReport, BillingUsageWindow
+from together.types.organization import (
+    BillingUsageLineItem,
+    BillingUsageReport,
+    BillingUsageWindow,
+    FixedBillingLineItem,
+    UsageBillingLineItem,
+)
 ```
 
 ### Costs

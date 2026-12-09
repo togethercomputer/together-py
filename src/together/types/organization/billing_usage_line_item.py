@@ -1,43 +1,14 @@
 # File generated from our OpenAPI spec by Stainless. See CONTRIBUTING.md for details.
 
-from typing import Dict, Optional
-from typing_extensions import Literal
+from typing import Union
+from typing_extensions import Annotated, TypeAlias
 
-from ..._models import BaseModel
+from ..._utils import PropertyInfo
+from .fixed_billing_line_item import FixedBillingLineItem
+from .usage_billing_line_item import UsageBillingLineItem
 
-__all__ = ["BillingUsageLineItem", "AppliedCredit"]
+__all__ = ["BillingUsageLineItem"]
 
-
-class AppliedCredit(BaseModel):
-    """Credit covering this usage. Omitted for uncovered usage."""
-
-    type: Literal["PREPAID", "POSTPAID", "CREDIT"]
-
-
-class BillingUsageLineItem(BaseModel):
-    attributes: Dict[str, str]
-    """Resource identifiers for attribution, varying by product."""
-
-    cost: str
-    """Total cost for this line item in USD as a decimal string."""
-
-    pricing_dimensions: Dict[str, str]
-    """Rate-determining dimensions (varies by product).
-
-    Passthrough from Metronome pricing group values.
-    """
-
-    product_name: str
-    """Metronome product name (e.g. 'Serverless Inference - Input Tokens')."""
-
-    quantity: str
-    """
-    Total usage for the window in the product's native unit (GPU-hours, tokens, ...)
-    as a decimal string.
-    """
-
-    unit_price: str
-    """Per-unit price in USD as a decimal string."""
-
-    applied_credit: Optional[AppliedCredit] = None
-    """Credit covering this usage. Omitted for uncovered usage."""
+BillingUsageLineItem: TypeAlias = Annotated[
+    Union[UsageBillingLineItem, FixedBillingLineItem], PropertyInfo(discriminator="type")
+]
