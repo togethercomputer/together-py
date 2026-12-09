@@ -7,12 +7,13 @@ than through the SDK.
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import asyncio
 import tempfile
 import subprocess
 from typing import Any, Dict, List, Tuple, Optional, Sequence, cast
-from typing_extensions import Annotated, override
+from typing_extensions import Annotated
 
 from cyclopts import Parameter, CycloptsError
 
@@ -65,51 +66,72 @@ def _parse_value(engine: str, name: str, value: str) -> str:
     return value
 
 
-def _load_yaml(text: str) -> object:
+def _yaml() -> Any:
     try:
         import yaml
     except ImportError as e:
         raise CycloptsError("Editing engine parameters needs PyYAML: pip install 'together[cli]'") from e
+    return yaml
 
-    # Every scalar stays the text the user wrote, so 0.90 isn't read back as 0.9;
-    # a key written twice is refused rather than the last one winning.
-    class Loader(yaml.BaseLoader):
-        @override
-        def construct_mapping(self, node: Any, deep: bool = False) -> Dict[Any, Any]:
-            seen: set[object] = set()
-            for key_node, _ in node.value:
-                key = cast(object, self.construct_object(key_node, deep=deep))  # pyright: ignore[reportUnknownMemberType]
-                if key in seen:
-                    raise ParamsError(f"line {key_node.start_mark.line + 1}: {key} is set more than once")
-                seen.add(key)
-            return cast(Dict[Any, Any], super().construct_mapping(node, deep=deep))
 
-    try:
-        return yaml.load(text, Loader=Loader)
-    except yaml.YAMLError as e:
-        raise ParamsError(f"not valid YAML: {e}") from e
+def _value_text(text: str, node: Any) -> Optional[str]:
+    """A parameter's value as the user wrote it: a scalar's text, or a flow
+    collection's source, so a JSON object can be written without quotes."""
+    yaml = _yaml()
+    if isinstance(node, yaml.ScalarNode):
+        return cast(str, node.value)
+    if getattr(node, "flow_style", False):
+        return re.sub(r"\s*\n\s*", " ", text[node.start_mark.index : node.end_mark.index])
+    return None
+
+
+def _pairs(node: Any, where: str) -> List[Tuple[str, Any]]:
+    """A mapping node's (key, value node) pairs, refusing a key written twice."""
+    yaml = _yaml()
+    if not isinstance(node, yaml.MappingNode):
+        raise ParamsError(where)
+    out: List[Tuple[str, Any]] = []
+    for key_node, value_node in node.value:
+        key = str(getattr(key_node, "value", ""))
+        if any(k == key for k, _ in out):
+            raise ParamsError(f"line {key_node.start_mark.line + 1}: {key} is set more than once")
+        out.append((key, value_node))
+    return out
 
 
 def parse_params(text: str) -> Params:
-    """Read the editor's YAML: a section per engine, a `name: value` line per parameter."""
-    doc = _load_yaml(text)
-    if doc in (None, ""):
+    """Read the editor's YAML: a section per engine, a `name: value` line per parameter.
+
+    Values stay the text the user wrote, so 0.90 isn't read back as 0.9."""
+    yaml = _yaml()
+    try:
+        doc = yaml.compose(text, Loader=yaml.BaseLoader)
+    except yaml.YAMLError as e:
+        raise ParamsError(f"not valid YAML: {e}") from e
+    if doc is None or (isinstance(doc, yaml.ScalarNode) and doc.value == ""):
         return {}
-    if not isinstance(doc, dict):
-        raise ParamsError("expected an engine section (sglang:, vllm: or smg:)")
     out: Params = {}
-    for engine, section in cast(Dict[str, object], doc).items():
+    for engine, section in _pairs(doc, "expected an engine section (sglang:, vllm: or smg:)"):
         if engine not in ENGINES:
             raise ParamsError(f"unknown engine {engine!r}; use sglang, vllm or smg")
-        if section in (None, ""):
+        if isinstance(section, yaml.ScalarNode) and section.value == "":
             continue
-        if not isinstance(section, dict):
-            raise ParamsError(f"{engine}: expected `name: value` lines under it")
-        for name, value in cast(Dict[str, object], section).items():
-            if not isinstance(value, str):
-                raise ParamsError(f"{engine}.{name}: expected a single value")
+        for name, value_node in _pairs(section, f"{engine}: expected `name: value` lines under it"):
+            value = _value_text(text, value_node)
+            if value is None:
+                raise ParamsError(f"{engine}.{name}: expected a single value; write a JSON object on one line")
             out[(engine, name)] = _parse_value(engine, name, value)
     return out
+
+
+def _yaml_value(engine: str, name: str, value: str) -> str:
+    """value as the editor writes it: as is when it reads back unchanged, else single-quoted."""
+    try:
+        if parse_params(f"{engine}:\n  {name}: {value}\n") == {(engine, name): value}:
+            return value
+    except ParamsError:
+        pass
+    return "'" + value.replace("'", "''") + "'"
 
 
 def parse_set(assignments: Sequence[str], base: Params) -> Params:
@@ -145,7 +167,7 @@ def render_params(config_id: str, base_config: Optional[str], params: Params) ->
             continue
         lines.append(f"{engine}:")
         for name, value in entries:
-            lines.append(f"  {name}: {'true' if value == '' else value}")
+            lines.append(f"  {name}: {'true' if value == '' else _yaml_value(engine, name, value)}")
         lines.append("")
     return "\n".join(lines)
 

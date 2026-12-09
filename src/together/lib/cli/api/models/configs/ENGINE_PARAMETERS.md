@@ -29,6 +29,8 @@ smg:
 
 - `sglang` and `vllm` parameters apply to the engine the config runs. Setting one for the other engine is refused.
 - `smg` parameters apply to the SMG Gateway, for configs served behind it.
+- A JSON value, such as `pooler_config`, can be written as is: `pooler_config: {"pooling_type": "MEAN"}`. With `--set`, quote it for your shell: `--set 'vllm.pooler_config={"pooling_type": "MEAN"}'`.
+- A text value can't contain line breaks or `$`, or start with `-`.
 - A boolean is turned on with `true`. Turning off a boolean the certified config turns on isn't supported: leave it out.
 - You can't change a value the platform sets for you (shown as `$(...)` in the config).
 
@@ -51,6 +53,7 @@ smg:
 | `max_num_seqs` | 1 to 4096 | Maximum sequences in one batch. |
 | `enable_chunked_prefill` | `true` | Split long prefills into chunks batched with decodes. |
 | `enable_prefix_caching` | `true` | Reuse the KV cache of shared prompt prefixes. |
+| `pooler_config` | JSON object, up to 1024 bytes | Pooling for embedding and classification models, e.g. `{"pooling_type": "MEAN", "normalize": true}`. |
 
 ## SMG Gateway
 

@@ -96,7 +96,8 @@ class TestParse:
             ("sglang:\n  a: 1\nsglang:\n  b: 2\n", "sglang is set more than once"),
             ("sglang: 1\n", "expected `name: value` lines"),
             ("- sglang\n", "expected an engine section"),
-            ("sglang:\n  a: [1, 2]\n", "expected a single value"),
+            ("sglang:\n  a:\n    - 1\n", "expected a single value"),
+            ("vllm:\n  pooler_config:\n    pooling_type: MEAN\n", "write a JSON object on one line"),
             ("sglang:\n  a: 1\n b: 2\n", "not valid YAML"),
         ],
     )
@@ -112,6 +113,23 @@ class TestParse:
             ("sglang", "mem_fraction_static"): "0.90",
             ("sglang", "chunked_prefill_size"): "-1",
         }
+
+    def test_json_object_reads_as_written(self) -> None:
+        assert parse_params('vllm:\n  pooler_config: {"pooling_type": "MEAN",\n    "normalize": true}\n') == {
+            ("vllm", "pooler_config"): '{"pooling_type": "MEAN", "normalize": true}',
+        }
+
+    @pytest.mark.parametrize(
+        "value",
+        ['{"pooling_type": "MEAN", "normalize": true}', "a: b", "x # y", "it's", "'quoted'", "[1]"],
+    )
+    def test_string_values_round_trip(self, value: str) -> None:
+        params = {("vllm", "pooler_config"): value}
+        assert parse_params(render_params("cr_1", None, params)) == params
+
+    def test_json_object_is_written_unquoted(self) -> None:
+        text = render_params("cr_1", None, {("vllm", "pooler_config"): '{"pooling_type": "MEAN"}'})
+        assert '  pooler_config: {"pooling_type": "MEAN"}\n' in text
 
     def test_set_keeps_other_parameters(self) -> None:
         base = {("sglang", "mem_fraction_static"): "0.9"}
