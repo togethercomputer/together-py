@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import sys
 import json
+import site
 import time
 import shlex
 import shutil
@@ -15,6 +16,7 @@ from pathlib import Path
 
 from rich.markup import escape as escape_rich_markup
 
+import together
 from together import __version__
 from together.lib.utils import log_debug
 from together.lib.cli.utils._prompt import confirm
@@ -183,16 +185,19 @@ def _absolute_which(name: str) -> str | None:
     absolute_dirs = [entry for entry in path_env.split(os.pathsep) if entry and os.path.isabs(entry)]
     if not absolute_dirs:
         return None
-    return shutil.which(name, path=os.pathsep.join(absolute_dirs))
-
-
-def _upgrade_cwd() -> str:
-    """Directory for the upgrade subprocess that is outside the caller's project."""
-    return tempfile.gettempdir()
+    found = shutil.which(name, path=os.pathsep.join(absolute_dirs))
+    return found if found and os.path.isabs(found) else None
 
 
 def _interpreter_path() -> str:
     return os.path.abspath(sys.executable)
+
+
+def _installed_in_user_site() -> bool:
+    if not site.ENABLE_USER_SITE:
+        return False
+    package_dir = Path(together.__file__).resolve()
+    return package_dir.is_relative_to(Path(site.getusersitepackages()).resolve())
 
 
 def _upgrade_command() -> list[str]:
@@ -206,12 +211,18 @@ def _upgrade_command() -> list[str]:
     if pipx is not None and _path_contains(executable, "pipx", "venvs"):
         return [pipx, "install", _CLI_UPGRADE_SPEC, "--force"]
     # Isolated mode (-I) ignores PYTHON* env vars and does not add cwd to sys.path,
-    # so a planted ``pip`` module in the project directory cannot run.
+    # so a planted ``pip`` module in the project directory cannot run. -I also
+    # disables user site-packages, and pip then refuses --user, so user installs
+    # rely on _run_upgrade's empty temp cwd alone to keep the project off sys.path.
+    if _installed_in_user_site():
+        return [_interpreter_path(), "-m", "pip", "install", "--upgrade", "--user", _CLI_UPGRADE_SPEC]
     return [_interpreter_path(), "-I", "-m", "pip", "install", "--upgrade", _CLI_UPGRADE_SPEC]
 
 
-def _run_upgrade(command: list[str]) -> subprocess.CompletedProcess[bytes]:
-    return subprocess.run(command, check=False, cwd=_upgrade_cwd())
+def _run_upgrade(command: list[str]) -> int:
+    # Empty temp cwd keeps project files (planted modules, uv.toml) off the upgrade.
+    with tempfile.TemporaryDirectory() as cwd:
+        return subprocess.run(command, check=False, cwd=cwd).returncode
 
 
 def _format_command(command: list[str]) -> str:
@@ -273,8 +284,8 @@ class VersionCheck:
                 error_console.print(f"Upgrade later with: [bold]{command_text}[/bold]")
                 return
 
-            result = await asyncio.to_thread(_run_upgrade, command)
-            if result.returncode == 0:
+            returncode = await asyncio.to_thread(_run_upgrade, command)
+            if returncode == 0:
                 error_console.print("[success]Together CLI upgraded. The new version will be used next time.[/success]")
             else:
                 error_console.print(f"[error]Upgrade failed.[/error] Run manually: [bold]{command_text}[/bold]")
