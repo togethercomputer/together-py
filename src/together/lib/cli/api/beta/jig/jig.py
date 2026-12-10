@@ -81,6 +81,14 @@ class JigError(Exception):
     """Actionable runtime error"""
 
 
+def _project_path(base: Path, path: str | Path) -> Path:
+    """Resolve path against base, refusing any path (symlinks included) that lands outside base"""
+    resolved = (base / path).resolve()
+    if not resolved.is_relative_to(base.resolve()):
+        raise JigError(f"{path} resolves outside the project directory {base}; refusing to use it")
+    return resolved
+
+
 # == Configuration ==
 
 
@@ -412,7 +420,7 @@ class State:
         }
         """
         try:
-            all_data = json.loads((config_dir / ".jig.json").read_text())
+            all_data = json.loads(_project_path(config_dir, ".jig.json").read_text())
             # is our project in the nested state format?
             if isinstance(project_data := all_data.get(project_name), dict):
                 return cls.from_dict(config_dir, project_name, **project_data)
@@ -427,7 +435,7 @@ class State:
 
     def save(self) -> None:
         """Save state for this project to .jig.json, preserves other projects' state"""
-        path = self._config_dir / ".jig.json"
+        path = _project_path(self._config_dir, ".jig.json")
 
         # load existing file to preserve other projects
         try:
@@ -553,7 +561,7 @@ def _dockerfile(config: JigConfig) -> bool:
     """Generate or update managed Dockerfile, returns False if user-managed"""
     dockerfile_path = Path(config.image.dockerfile_path)
     if not dockerfile_path.exists():
-        dockerfile_path.write_text(_generate_dockerfile(config))
+        _project_path(Path.cwd(), dockerfile_path).write_text(_generate_dockerfile(config))
         console.print("\N{CHECK MARK} Generated Dockerfile")
         return True
 
@@ -563,7 +571,7 @@ def _dockerfile(config: JigConfig) -> bool:
 
     suggested = _generate_dockerfile(config)
     if current != suggested:
-        dockerfile_path.write_text(suggested)
+        _project_path(Path.cwd(), dockerfile_path).write_text(suggested)
         console.print("\N{CHECK MARK} Updated Dockerfile")
     return True
 
@@ -660,14 +668,16 @@ class Jig:
     def state(self) -> State:
         return State.load(self.config._path.parent, self.name)
 
+    def _api_registry_base_path(self) -> str:
+        res = self.together.get("/v1/image-repositories/base-path", cast_to=httpx.Response)
+        # strip protocol for docker image format
+        return str(res.json()["base-path"]).split("://", 1)[-1]
+
     def registry(self) -> str:
         """Get registry and namespace for current user"""
 
         if not self.state.registry_base_path:
-            res = self.together.get("/v1/image-repositories/base-path", cast_to=httpx.Response)
-            response = res.json()
-            # strip protocol for docker image format
-            self.state.registry_base_path = response["base-path"].split("://", 1)[-1]
+            self.state.registry_base_path = self._api_registry_base_path()
             self.state.save()
         return self.state.registry_base_path + "/"
 
@@ -676,7 +686,7 @@ class Jig:
 
     def _metadata_path(self, tag: str) -> Path:
         """Path for buildx --metadata-file output, used to recover the pushed digest cross-process."""
-        return self.config._path.parent / f".jig-{self.name}-{tag}.metadata.json"
+        return _project_path(self.config._path.parent, f".jig-{self.name}-{tag}.metadata.json")
 
     def image_with_digest(self, tag: str = "latest") -> str:
         image = self.image(tag)
@@ -863,17 +873,30 @@ class Jig:
         if warmup:
             _build_warm_image(image)
 
-    def _docker_login(self, host: str) -> None:
-        login_cmd = ["docker", "login", host, "--username", "user", "--password-stdin"]
+    def _docker_login(self) -> None:
+        """Log in to the registry the API names for this user.
+
+        .jig.json is project-local and may come from someone else, so its cached
+        registry_base_path never decides where the credential is sent."""
         password = (self.together.api_key or "").strip()
         if not password:
             raise JigError("Not authenticated. Run `tg login` or set TOGETHER_API_KEY.")
+        base_path = self._api_registry_base_path()
+        if self.state.registry_base_path != base_path:
+            if self.state.registry_base_path:
+                console.print(
+                    f"\N{WARNING SIGN} Ignoring registry {self.state.registry_base_path} from .jig.json, using {base_path}"
+                )
+            self.state.registry_base_path = base_path
+            self.state.save()
+        host = base_path.split("/")[0]
+        login_cmd = ["docker", "login", host, "--username", "user", "--password-stdin"]
         if subprocess.run(login_cmd, input=password, text=True).returncode != 0:
             raise JigError("Registry login failed")
 
     def push(self, tag: str = "latest") -> None:
+        self._docker_login()
         image = self.image(tag)
-        self._docker_login(self.registry().split("/")[0])
 
         console.print(f"Pushing {image}")
         self._metadata_path(tag).unlink(missing_ok=True)
@@ -916,7 +939,6 @@ class Jig:
         straight to the registry as zstd, skipping the daemon-side export entirely.
         Falls back to separate build + push when JIG_DISABLE_BUILDX is set.
         """
-        image = self.image(tag)
         if os.getenv("JIG_DISABLE_BUILDX"):
             self.build(tag, False, docker_args)
             self.push(tag)
@@ -925,7 +947,8 @@ class Jig:
         if not builder:
             raise JigError("`docker buildx` is required to build images.")
 
-        self._docker_login(self.registry().split("/")[0])
+        self._docker_login()
+        image = self.image(tag)
 
         if not _dockerfile(self.config):
             console.print(
@@ -1433,7 +1456,11 @@ def init(
 ) -> None:
     """Initialize jig configuration."""
     _ = config
-    if (pyproject := Path("pyproject.toml")).exists():
+    try:
+        pyproject = _project_path(Path.cwd(), "pyproject.toml")
+    except JigError as e:
+        _jig_fail(str(e))
+    if pyproject.exists():
         if is_json_mode():
             emit_json(
                 {
