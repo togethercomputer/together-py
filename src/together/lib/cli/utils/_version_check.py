@@ -7,6 +7,7 @@ import time
 import shlex
 import shutil
 import asyncio
+import tempfile
 import subprocess
 import urllib.request
 from typing import cast
@@ -172,15 +173,30 @@ def _path_contains(path: Path, *parts: str) -> bool:
     return any(normalized[index : index + len(expected)] == expected for index in range(len(normalized)))
 
 
+def _which_absolute(name: str) -> str | None:
+    # Relative PATH entries resolve against the cwd, which may be an untrusted project.
+    search_path = os.pathsep.join(p for p in os.environ.get("PATH", "").split(os.pathsep) if os.path.isabs(p))
+    found = shutil.which(name, path=search_path)
+    return found if found and os.path.isabs(found) else None
+
+
 def _upgrade_command() -> list[str]:
     executable = Path(sys.executable)
-    if shutil.which("uv") and _path_contains(executable, "uv", "tools"):
-        return ["uv", "tool", "install", _CLI_UPGRADE_SPEC, "--upgrade"]
+    uv = _which_absolute("uv")
+    if uv and _path_contains(executable, "uv", "tools"):
+        return [uv, "tool", "install", _CLI_UPGRADE_SPEC, "--upgrade"]
     # `pipx upgrade together[cli]` looks up a venv named "together[cli]" and fails.
     # Reinstalling with --force is what actually adds the extra to an existing tool.
-    if shutil.which("pipx") and _path_contains(executable, "pipx", "venvs"):
-        return ["pipx", "install", _CLI_UPGRADE_SPEC, "--force"]
+    pipx = _which_absolute("pipx")
+    if pipx and _path_contains(executable, "pipx", "venvs"):
+        return [pipx, "install", _CLI_UPGRADE_SPEC, "--force"]
     return [sys.executable, "-m", "pip", "install", "--upgrade", _CLI_UPGRADE_SPEC]
+
+
+def _run_upgrade(command: list[str]) -> int:
+    # Run outside the user's cwd so project files (a planted module, uv.toml) can't affect it.
+    with tempfile.TemporaryDirectory() as cwd:
+        return subprocess.run(command, check=False, cwd=cwd).returncode
 
 
 def _format_command(command: list[str]) -> str:
@@ -242,8 +258,8 @@ class VersionCheck:
                 error_console.print(f"Upgrade later with: [bold]{command_text}[/bold]")
                 return
 
-            result = await asyncio.to_thread(subprocess.run, command, check=False)
-            if result.returncode == 0:
+            returncode = await asyncio.to_thread(_run_upgrade, command)
+            if returncode == 0:
                 error_console.print("[success]Together CLI upgraded. The new version will be used next time.[/success]")
             else:
                 error_console.print(f"[error]Upgrade failed.[/error] Run manually: [bold]{command_text}[/bold]")
