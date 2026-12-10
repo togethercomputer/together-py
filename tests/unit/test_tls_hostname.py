@@ -2,19 +2,19 @@
 
 from __future__ import annotations
 
+import ssl
 import shutil
 import socket
-import ssl
-import subprocess
 import threading
-from collections.abc import Iterator
-from pathlib import Path
+import subprocess
 from typing import Any
+from pathlib import Path
+from collections.abc import Iterator
 
 import httpx
 import pytest
 
-from together import AsyncTogether, Together
+from together import Together, AsyncTogether
 from together._models import FinalRequestOptions
 
 UNDERSCORE_HOST = "api_test.together.test"
