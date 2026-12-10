@@ -269,12 +269,12 @@ from together import Together
 
 client = Together()
 
-all_costs = []
+all_billings = []
 # Automatically fetches more pages as needed.
-for cost in client.organization.usage.costs.list():
-    # Do something with cost here
-    all_costs.append(cost)
-print(all_costs)
+for billing in client.organization.billing.list_usage():
+    # Do something with billing here
+    all_billings.append(billing)
+print(all_billings)
 ```
 
 Or, asynchronously:
@@ -287,11 +287,11 @@ client = AsyncTogether()
 
 
 async def main() -> None:
-    all_costs = []
+    all_billings = []
     # Iterate through items across all pages, issuing requests as needed.
-    async for cost in client.organization.usage.costs.list():
-        all_costs.append(cost)
-    print(all_costs)
+    async for billing in client.organization.billing.list_usage():
+        all_billings.append(billing)
+    print(all_billings)
 
 
 asyncio.run(main())
@@ -300,7 +300,7 @@ asyncio.run(main())
 Alternatively, you can use the `.has_next_page()`, `.next_page_info()`, or `.get_next_page()` methods for more granular control working with pages:
 
 ```python
-first_page = await client.organization.usage.costs.list()
+first_page = await client.organization.billing.list_usage()
 if first_page.has_next_page():
     print(f"will fetch next page using these details: {first_page.next_page_info()}")
     next_page = await first_page.get_next_page()
@@ -312,11 +312,11 @@ if first_page.has_next_page():
 Or just work directly with the returned data:
 
 ```python
-first_page = await client.organization.usage.costs.list()
+first_page = await client.organization.billing.list_usage()
 
 print(f"next page cursor: {first_page.next_cursor}")  # => "next page cursor: ..."
-for cost in first_page.data:
-    print(cost.date)
+for billing in first_page.data:
+    print(billing.date)
 
 # Remove `await` for non-async usage.
 ```

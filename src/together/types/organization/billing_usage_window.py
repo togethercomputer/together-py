@@ -10,6 +10,8 @@ __all__ = ["BillingUsageWindow"]
 
 
 class BillingUsageWindow(BaseModel):
+    """Usage line items for one time window."""
+
     date: str
     """Day this window covers (UTC, YYYY-MM-DD). Present for both granularities."""
 

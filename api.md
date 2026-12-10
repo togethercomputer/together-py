@@ -107,6 +107,12 @@ Methods:
 
 # Organization
 
+## Billing
+
+Methods:
+
+- <code title="get /v1/org/billing/usage">client.organization.billing.<a href="./src/together/resources/organization/billing.py">list_usage</a>(\*\*<a href="src/together/types/organization/billing_list_usage_params.py">params</a>) -> <a href="./src/together/types/organization/billing_usage_window.py">SyncCursorPagination[BillingUsageWindow]</a></code>
+
 ## Usage
 
 Types:

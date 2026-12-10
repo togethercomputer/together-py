@@ -11,10 +11,13 @@ __all__ = ["BillingUsageReport"]
 
 
 class BillingUsageReport(BaseModel):
+    """Paginated billing usage for one organization and month."""
+
     billing_period: str
     """Billing month (YYYY-MM)."""
 
     currency: Literal["USD"]
+    """Currency of the reported costs. Always `USD`."""
 
     data: List[BillingUsageWindow]
     """Time windows containing usage line items."""
@@ -36,6 +39,7 @@ class BillingUsageReport(BaseModel):
     """Opaque cursor for the next page; null when this is the last page."""
 
     object: Literal["list"]
+    """Object type. Always `list`."""
 
     organization_id: str
     """ID of the organization the report belongs to."""

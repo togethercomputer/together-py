@@ -2,6 +2,14 @@
 
 from __future__ import annotations
 
+from .billing import (
+    BillingResource,
+    AsyncBillingResource,
+    BillingResourceWithRawResponse,
+    AsyncBillingResourceWithRawResponse,
+    BillingResourceWithStreamingResponse,
+    AsyncBillingResourceWithStreamingResponse,
+)
 from ..._compat import cached_property
 from ..._resource import SyncAPIResource, AsyncAPIResource
 from .usage.usage import (
@@ -17,6 +25,10 @@ __all__ = ["OrganizationResource", "AsyncOrganizationResource"]
 
 
 class OrganizationResource(SyncAPIResource):
+    @cached_property
+    def billing(self) -> BillingResource:
+        return BillingResource(self._client)
+
     @cached_property
     def usage(self) -> UsageResource:
         return UsageResource(self._client)
@@ -42,6 +54,10 @@ class OrganizationResource(SyncAPIResource):
 
 
 class AsyncOrganizationResource(AsyncAPIResource):
+    @cached_property
+    def billing(self) -> AsyncBillingResource:
+        return AsyncBillingResource(self._client)
+
     @cached_property
     def usage(self) -> AsyncUsageResource:
         return AsyncUsageResource(self._client)
@@ -71,6 +87,10 @@ class OrganizationResourceWithRawResponse:
         self._organization = organization
 
     @cached_property
+    def billing(self) -> BillingResourceWithRawResponse:
+        return BillingResourceWithRawResponse(self._organization.billing)
+
+    @cached_property
     def usage(self) -> UsageResourceWithRawResponse:
         return UsageResourceWithRawResponse(self._organization.usage)
 
@@ -78,6 +98,10 @@ class OrganizationResourceWithRawResponse:
 class AsyncOrganizationResourceWithRawResponse:
     def __init__(self, organization: AsyncOrganizationResource) -> None:
         self._organization = organization
+
+    @cached_property
+    def billing(self) -> AsyncBillingResourceWithRawResponse:
+        return AsyncBillingResourceWithRawResponse(self._organization.billing)
 
     @cached_property
     def usage(self) -> AsyncUsageResourceWithRawResponse:
@@ -89,6 +113,10 @@ class OrganizationResourceWithStreamingResponse:
         self._organization = organization
 
     @cached_property
+    def billing(self) -> BillingResourceWithStreamingResponse:
+        return BillingResourceWithStreamingResponse(self._organization.billing)
+
+    @cached_property
     def usage(self) -> UsageResourceWithStreamingResponse:
         return UsageResourceWithStreamingResponse(self._organization.usage)
 
@@ -96,6 +124,10 @@ class OrganizationResourceWithStreamingResponse:
 class AsyncOrganizationResourceWithStreamingResponse:
     def __init__(self, organization: AsyncOrganizationResource) -> None:
         self._organization = organization
+
+    @cached_property
+    def billing(self) -> AsyncBillingResourceWithStreamingResponse:
+        return AsyncBillingResourceWithStreamingResponse(self._organization.billing)
 
     @cached_property
     def usage(self) -> AsyncUsageResourceWithStreamingResponse:
