@@ -921,6 +921,15 @@ class TestBetaJigTrustBoundary:
             _jig_mod.State(_config_dir=project, _project_name=_DEPLOY_NAME).save()
         assert victim.read_text() == "{}"
 
+    def test_init_does_not_follow_dangling_pyproject_symlink(self, tmp_path: Path) -> None:
+        project, outside = tmp_path / "project", tmp_path / "outside"
+        project.mkdir()
+        outside.mkdir()
+        (project / "pyproject.toml").symlink_to(outside / "new-file")
+        with _chdir(project):
+            _jig_mod.init(config=cast(Any, None))
+        assert not (outside / "new-file").exists()
+
     def test_refuses_metadata_path_escaping_project(self, tmp_path: Path) -> None:
         project = tmp_path / "project"
         (project / ".jig-..").mkdir(parents=True)

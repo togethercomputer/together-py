@@ -1438,7 +1438,8 @@ def init(
 ) -> None:
     """Initialize jig configuration."""
     _ = config
-    if (pyproject := Path("pyproject.toml")).exists():
+    # is_symlink: exists() is False for a dangling link, and write_text would follow it out of the tree
+    if (pyproject := Path("pyproject.toml")).exists() or pyproject.is_symlink():
         if is_json_mode():
             emit_json(
                 {
