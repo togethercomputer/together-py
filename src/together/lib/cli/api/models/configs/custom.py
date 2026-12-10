@@ -145,7 +145,7 @@ def template_spec(project: str) -> Dict[str, Any]:
 
 def render_spec(header: List[str], spec: Dict[str, Any]) -> str:
     yaml = _yaml()
-    body = yaml.safe_dump({k: spec[k] for k in _FIELDS if k in spec}, sort_keys=False, default_flow_style=False)
+    body: str = yaml.safe_dump({k: spec[k] for k in _FIELDS if k in spec}, sort_keys=False, default_flow_style=False)
     return "\n".join(["# " + h if h else "#" for h in header]) + "\n\n" + body
 
 
