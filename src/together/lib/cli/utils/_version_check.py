@@ -3,7 +3,6 @@ from __future__ import annotations
 import os
 import sys
 import json
-import site
 import time
 import shlex
 import shutil
@@ -16,7 +15,6 @@ from pathlib import Path
 
 from rich.markup import escape as escape_rich_markup
 
-import together
 from together import __version__
 from together.lib.utils import log_debug
 from together.lib.cli.utils._prompt import confirm
@@ -182,13 +180,6 @@ def _which_absolute(name: str) -> str | None:
     return found if found and os.path.isabs(found) else None
 
 
-def _installed_in_user_site() -> bool:
-    if not site.ENABLE_USER_SITE:
-        return False
-    package_dir = Path(together.__file__).resolve()
-    return package_dir.is_relative_to(Path(site.getusersitepackages()).resolve())
-
-
 def _upgrade_command() -> list[str]:
     executable = Path(sys.executable)
     uv = _which_absolute("uv")
@@ -199,11 +190,7 @@ def _upgrade_command() -> list[str]:
     pipx = _which_absolute("pipx")
     if pipx and _path_contains(executable, "pipx", "venvs"):
         return [pipx, "install", _CLI_UPGRADE_SPEC, "--force"]
-    # -I disables user site-packages, and pip then refuses --user, so user
-    # installs rely on _run_upgrade's cwd alone to keep the project off sys.path.
-    if _installed_in_user_site():
-        return [sys.executable, "-m", "pip", "install", "--upgrade", "--user", _CLI_UPGRADE_SPEC]
-    return [sys.executable, "-I", "-m", "pip", "install", "--upgrade", _CLI_UPGRADE_SPEC]
+    return [sys.executable, "-m", "pip", "install", "--upgrade", _CLI_UPGRADE_SPEC]
 
 
 def _run_upgrade(command: list[str]) -> int:

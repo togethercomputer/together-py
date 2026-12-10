@@ -339,11 +339,9 @@ def test_upgrade_command_for_pip_includes_cli_extra(monkeypatch: pytest.MonkeyPa
     executable = tmp_path / "venv" / "bin" / "python"
     monkeypatch.setattr(_version_check.sys, "executable", str(executable))
     monkeypatch.setattr(_version_check.shutil, "which", _which({"uv", "pipx"}))
-    monkeypatch.setattr(_version_check, "_installed_in_user_site", lambda: False)
 
     assert _version_check._upgrade_command() == [
         str(executable),
-        "-I",
         "-m",
         "pip",
         "install",
@@ -351,25 +349,8 @@ def test_upgrade_command_for_pip_includes_cli_extra(monkeypatch: pytest.MonkeyPa
         "together[cli]",
     ]
     assert _version_check._format_command(_version_check._upgrade_command()) == (
-        f"{executable} -I -m pip install --upgrade 'together[cli]'"
+        f"{executable} -m pip install --upgrade 'together[cli]'"
     )
-
-
-def test_upgrade_command_for_pip_user_install(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    executable = tmp_path / "usr" / "bin" / "python"
-    monkeypatch.setattr(_version_check.sys, "executable", str(executable))
-    monkeypatch.setattr(_version_check.shutil, "which", _which(set()))
-    monkeypatch.setattr(_version_check, "_installed_in_user_site", lambda: True)
-
-    assert _version_check._upgrade_command() == [
-        str(executable),
-        "-m",
-        "pip",
-        "install",
-        "--upgrade",
-        "--user",
-        "together[cli]",
-    ]
 
 
 def test_upgrade_command_ignores_relative_path_entries(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -383,7 +364,6 @@ def test_upgrade_command_ignores_relative_path_entries(monkeypatch: pytest.Monke
     monkeypatch.setattr(
         _version_check.sys, "executable", str(tmp_path / "uv" / "tools" / "together" / "bin" / "python")
     )
-    monkeypatch.setattr(_version_check, "_installed_in_user_site", lambda: False)
 
     assert _version_check._upgrade_command()[0] == sys.executable
 
@@ -397,10 +377,9 @@ def test_run_upgrade_does_not_load_modules_from_cwd(monkeypatch: pytest.MonkeyPa
     (project / "pip" / "__main__.py").write_text(f"open({str(marker)!r}, 'w').close()\n")
     monkeypatch.chdir(project)
     monkeypatch.setattr(_version_check.sys, "executable", sys.executable)
-    monkeypatch.setattr(_version_check, "_installed_in_user_site", lambda: False)
 
-    pip_prefix = _version_check._upgrade_command()[:4]
-    assert pip_prefix == [sys.executable, "-I", "-m", "pip"]
+    pip_prefix = _version_check._upgrade_command()[:3]
+    assert pip_prefix == [sys.executable, "-m", "pip"]
     _version_check._run_upgrade([*pip_prefix, "--version"])
 
     assert not marker.exists()
@@ -432,7 +411,7 @@ async def test_version_check_prints_cli_extra_when_non_interactive(
 
     rendered = _printed(output)
     assert "1.0.0 → 1.1.0" in rendered
-    assert f"Upgrade with: [bold]{executable} -I -m pip install --upgrade 'together\\[cli]'[/bold]" in rendered
+    assert f"Upgrade with: [bold]{executable} -m pip install --upgrade 'together\\[cli]'[/bold]" in rendered
 
 
 async def test_version_check_prints_cli_extra_when_prompt_not_allowed(
@@ -450,7 +429,7 @@ async def test_version_check_prints_cli_extra_when_prompt_not_allowed(
     await version_check.inform(non_interactive=False, allow_prompt=False)
 
     confirm.assert_not_awaited()
-    assert f"Upgrade with: [bold]{executable} -I -m pip install --upgrade 'together\\[cli]'[/bold]" in _printed(output)
+    assert f"Upgrade with: [bold]{executable} -m pip install --upgrade 'together\\[cli]'[/bold]" in _printed(output)
 
 
 async def test_version_check_prompt_upgrades_with_cli_extra(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
