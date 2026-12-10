@@ -2,21 +2,23 @@
 
 from __future__ import annotations
 
-import ssl
 import shutil
 import socket
-import threading
+import ssl
 import subprocess
-from typing import Any, Iterator
+import threading
+from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
 
-from together import Together, AsyncTogether
+from together import AsyncTogether, Together
 from together._models import FinalRequestOptions
 
 UNDERSCORE_HOST = "api_test.together.test"
+DASH_HOST = UNDERSCORE_HOST.replace("_", "-")
 
 
 def test_no_sni_override_for_underscore_host() -> None:
@@ -32,8 +34,24 @@ def test_no_sni_override_for_underscore_host() -> None:
 def _make_cert(tmp_path: Path, name: str) -> tuple[Path, Path]:
     cert, key = tmp_path / f"{name}.crt", tmp_path / f"{name}.key"
     subprocess.run(
-        ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1"]
-        + ["-keyout", str(key), "-out", str(cert), "-subj", f"/CN={name}", "-addext", f"subjectAltName=DNS:{name}"],
+        [
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-days",
+            "1",
+            "-keyout",
+            str(key),
+            "-out",
+            str(cert),
+            "-subj",
+            f"/CN={name}",
+            "-addext",
+            f"subjectAltName=DNS:{name}",
+        ],
         check=True,
         capture_output=True,
     )
@@ -70,11 +88,11 @@ def tls_server(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[Any]
 
         threading.Thread(target=serve, daemon=True).start()
         real_create_connection = socket.create_connection
-        monkeypatch.setattr(
-            socket,
-            "create_connection",
-            lambda _addr, *a, **kw: real_create_connection(("127.0.0.1", port), *a, **kw),  # type: ignore[misc]
-        )
+
+        def _redirect(_addr: Any, *a: Any, **kw: Any) -> socket.socket:
+            return real_create_connection(("127.0.0.1", port), *a, **kw)
+
+        monkeypatch.setattr(socket, "create_connection", _redirect)
         return ssl.create_default_context(cafile=str(cert))
 
     yield start
@@ -84,18 +102,33 @@ def tls_server(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[Any]
 
 def _get(client_ctx: ssl.SSLContext) -> httpx.Response:
     client = Together(
-        base_url=f"https://{UNDERSCORE_HOST}", api_key="k", http_client=httpx.Client(verify=client_ctx), max_retries=0
+        base_url=f"https://{UNDERSCORE_HOST}",
+        api_key="k",
+        http_client=httpx.Client(verify=client_ctx),
+        max_retries=0,
     )
     request = client._build_request(FinalRequestOptions(method="get", url="/models"))
     return client._client.send(request)
 
 
 def test_rejects_cert_for_dash_variant(tls_server: Any) -> None:
-    ctx = tls_server(UNDERSCORE_HOST.replace("_", "-"))
-    with pytest.raises(httpx.ConnectError, match="CERTIFICATE_VERIFY_FAILED|Hostname mismatch"):
+    """A trusted cert for the dash-variant name must not authenticate the underscore host."""
+    ctx = tls_server(DASH_HOST)
+    with pytest.raises((httpx.ConnectError, ssl.SSLError)) as exc_info:
         _get(ctx)
+    message = str(exc_info.value)
+    assert any(
+        needle in message
+        for needle in (
+            "CERTIFICATE_VERIFY_FAILED",
+            "Hostname mismatch",
+            "certificate verify failed",
+            "doesn't match",
+        )
+    ), message
 
 
 def test_accepts_cert_for_actual_host(tls_server: Any) -> None:
+    """A cert for the host the client connects to is accepted."""
     ctx = tls_server(UNDERSCORE_HOST)
     assert _get(ctx).status_code == 200
