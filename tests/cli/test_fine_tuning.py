@@ -782,7 +782,7 @@ class TestFineTuningDownload:
         result = cli_runner.invoke(["fine-tuning", "download", "ft-abcd-12", "--json"])
 
         assert result.exit_code != 0
-        assert "unsafe model object id" in result.output
+        assert "unsafe path from server" in result.output
         assert not registry_download.called
 
     @pytest.mark.respx(base_url=base_url)

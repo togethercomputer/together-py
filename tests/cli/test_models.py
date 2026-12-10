@@ -12,7 +12,7 @@ from respx import MockRouter
 from respx.models import Call
 
 from tests.cli.utils import CliRunner
-from together.lib.cli.api.models.download import check_relative_path, _download_failure_diagnostic
+from together.lib.cli.api.models.download import _download_failure_diagnostic
 
 base_url = os.environ.get("TEST_API_BASE_URL", "http://127.0.0.1:4010")
 
@@ -927,7 +927,7 @@ class TestBetaModelsDownload:
                 "Hugging Face model download requires a project-qualified model name",
             ),
             ("download response missing file path", "Model download response is missing a file path"),
-            ("unsafe file path from server: '../x'", "Model download response contains an unsafe path"),
+            ("unsafe path from server: ../x is outside /d", "Model download response contains an unsafe path"),
             ("insufficient disk space: need 10 GB, have 1 GB", "Insufficient disk space for model download"),
             ("could not resolve latest revision", "Could not resolve latest model revision"),
             ("download after retries: private response", "Model download failed after retries"),
@@ -1024,17 +1024,6 @@ class TestBetaModelsDownload:
             return_value=httpx.Response(200, content=content)
         )
 
-    @pytest.mark.parametrize("path", ["weights.bin", "sub/dir/weights.bin", "./a/b.bin"])
-    def test_check_relative_path_accepts_relative(self, path: str) -> None:
-        check_relative_path(path, "file path")
-
-    @pytest.mark.parametrize(
-        "path", ["", "/etc/passwd", "../x", "a/../../x", "a/..", "C:/x", "C:x", "a\\..\\..\\x", "\\\\host\\share"]
-    )
-    def test_check_relative_path_rejects_escape(self, path: str) -> None:
-        with pytest.raises(ValueError, match="unsafe file path"):
-            check_relative_path(path, "file path")
-
     @pytest.mark.respx(base_url=base_url)
     def test_download_writes_nested_relative_path(
         self, respx_mock: MockRouter, cli_runner: CliRunner, tmp_path: Path
@@ -1063,7 +1052,7 @@ class TestBetaModelsDownload:
         )
 
         assert result.exit_code != 0
-        assert "unsafe file path" in result.output
+        assert "unsafe path from server" in result.output
         assert not (tmp_path / "escaped.bin").exists()
         assert not any(dest.rglob("*"))
 
@@ -1083,7 +1072,7 @@ class TestBetaModelsDownload:
         )
 
         assert result.exit_code != 0
-        assert "resolves outside" in result.output
+        assert "unsafe path from server" in result.output
         assert not any(outside.iterdir())
 
     @pytest.mark.respx(base_url=base_url, assert_all_called=False)
@@ -1110,7 +1099,7 @@ class TestBetaModelsDownload:
         )
 
         assert result.exit_code != 0
-        assert "unsafe revision id" in result.output
+        assert "unsafe path from server" in result.output
         assert not (tmp_path / "escaped").exists()
 
     def test_download_rejects_conflicting_revision(self, cli_runner: CliRunner, tmp_path: Path) -> None:

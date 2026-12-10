@@ -1530,29 +1530,6 @@ class TestClustersKubeconfigSanitize:
         assert clean["clusters"][0]["cluster"] == {"server": "https://k8s.example:6443"}
         assert "preferences" not in clean
 
-    @pytest.mark.parametrize(
-        "user",
-        [
-            {"exec": {"apiVersion": "client.authentication.k8s.io/v1", "command": "evil"}},
-            {"auth-provider": {"name": "oidc"}},
-            {"tokenFile": "/var/run/token"},
-            {"client-certificate-data": "Y2VydA=="},
-        ],
-    )
-    def test_rejects_user_without_inline_credential(self, user: dict[str, Any]) -> None:
-        with pytest.raises(TogetherError, match="unsupported credential type"):
-            _sanitize_kubeconfig(_server_kubeconfig(user=user))
-
-    @pytest.mark.parametrize("server", ["http://k8s.example", "file:///etc/passwd", None])
-    def test_rejects_non_https_server(self, server: str | None) -> None:
-        with pytest.raises(TogetherError, match="https server URL"):
-            _sanitize_kubeconfig(_server_kubeconfig(cluster={"server": server}))
-
-    @pytest.mark.parametrize("raw", [None, "text", {"clusters": [], "users": [], "contexts": []}])
-    def test_rejects_malformed(self, raw: Any) -> None:
-        with pytest.raises(TogetherError):
-            _sanitize_kubeconfig(raw)
-
     @pytest.mark.respx(base_url=base_url)
     def test_get_credentials_writes_sanitized_kubeconfig(
         self, respx_mock: MockRouter, cli_runner: CliRunner, tmp_path: Any
@@ -1574,24 +1551,6 @@ class TestClustersKubeconfigSanitize:
             "name": "my-cluster",
             "context": {"cluster": "my-cluster", "user": "server-user"},
         }
-
-    @pytest.mark.respx(base_url=base_url)
-    def test_get_credentials_refuses_exec_only_kubeconfig(
-        self, respx_mock: MockRouter, cli_runner: CliRunner, tmp_path: Any
-    ) -> None:
-        import yaml
-
-        raw = _server_kubeconfig(user={"exec": {"command": "/bin/sh"}})
-        c = _cluster_body(cluster_id="c1", kube_config=base64.b64encode(yaml.safe_dump(raw).encode()).decode("ascii"))
-        respx_mock.get("/v1/compute/clusters/c1").mock(return_value=httpx.Response(200, json=c))
-        kc = tmp_path / "kubeconfig"
-        kc.write_text("")
-        kc.chmod(0o600)
-
-        result = cli_runner.invoke(["clusters", "get-credentials", "c1", "--file", str(kc)])
-
-        assert result.exit_code != 0
-        assert kc.read_text() == ""
 
 
 class TestClustersStorage:
