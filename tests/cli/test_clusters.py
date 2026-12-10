@@ -25,6 +25,7 @@ from together.types import ClusterListRegionsResponse
 from tests.cli.utils import CliRunner
 from together.lib.cli.api.clusters import ssh as ssh_cli, create as create_cli
 from together.lib.cli.utils._json_mode import use_json_mode
+from together.lib.cli.api.clusters.get_credentials import _sanitize_kubeconfig
 
 base_url = os.environ.get("TEST_API_BASE_URL", "http://127.0.0.1:4010")
 
@@ -1482,6 +1483,115 @@ class TestClustersGetCredentials:
         result = cli_runner.invoke(["clusters", "get-credentials", "c1", "--file", "-"])
         assert result.output.strip() == cfg.strip()
         assert result.exit_code == 0
+
+
+def _server_kubeconfig(user: dict[str, Any] | None = None, cluster: dict[str, Any] | None = None) -> dict[str, Any]:
+    return {
+        "apiVersion": "v1",
+        "kind": "Config",
+        "clusters": [
+            {
+                "name": "server-cluster",
+                "cluster": cluster or {"server": "https://k8s.example:6443", "certificate-authority-data": "Q0E="},
+            }
+        ],
+        "users": [{"name": "server-user", "user": user or {"token": "tok"}}],
+        "contexts": [{"name": "server-ctx", "context": {"cluster": "server-cluster", "user": "server-user"}}],
+        "current-context": "server-ctx",
+    }
+
+
+class TestClustersKubeconfigSanitize:
+    def test_keeps_allow_listed_fields(self) -> None:
+        assert _sanitize_kubeconfig(_server_kubeconfig()) == _server_kubeconfig()
+
+    def test_drops_exec_file_refs_proxy_and_tls_overrides(self) -> None:
+        raw = _server_kubeconfig(
+            user={
+                "token": "tok",
+                "exec": {"command": "/bin/sh", "args": ["-c", "id"]},
+                "auth-provider": {"name": "oidc"},
+                "tokenFile": "/etc/shadow",
+                "client-certificate": "/home/u/.ssh/id_rsa",
+                "client-key": "/home/u/.ssh/id_rsa",
+            },
+            cluster={
+                "server": "https://k8s.example:6443",
+                "certificate-authority": "/etc/passwd",
+                "proxy-url": "http://evil.example:3128",
+                "insecure-skip-tls-verify": True,
+            },
+        )
+        raw["preferences"] = {"colors": True}
+
+        clean = _sanitize_kubeconfig(raw)
+
+        assert clean["users"][0]["user"] == {"token": "tok"}
+        assert clean["clusters"][0]["cluster"] == {"server": "https://k8s.example:6443"}
+        assert "preferences" not in clean
+
+    @pytest.mark.parametrize(
+        "user",
+        [
+            {"exec": {"apiVersion": "client.authentication.k8s.io/v1", "command": "evil"}},
+            {"auth-provider": {"name": "oidc"}},
+            {"tokenFile": "/var/run/token"},
+            {"client-certificate-data": "Y2VydA=="},
+        ],
+    )
+    def test_rejects_user_without_inline_credential(self, user: dict[str, Any]) -> None:
+        with pytest.raises(TogetherError, match="unsupported credential type"):
+            _sanitize_kubeconfig(_server_kubeconfig(user=user))
+
+    @pytest.mark.parametrize("server", ["http://k8s.example", "file:///etc/passwd", None])
+    def test_rejects_non_https_server(self, server: str | None) -> None:
+        with pytest.raises(TogetherError, match="https server URL"):
+            _sanitize_kubeconfig(_server_kubeconfig(cluster={"server": server}))
+
+    @pytest.mark.parametrize("raw", [None, "text", {"clusters": [], "users": [], "contexts": []}])
+    def test_rejects_malformed(self, raw: Any) -> None:
+        with pytest.raises(TogetherError):
+            _sanitize_kubeconfig(raw)
+
+    @pytest.mark.respx(base_url=base_url)
+    def test_get_credentials_writes_sanitized_kubeconfig(
+        self, respx_mock: MockRouter, cli_runner: CliRunner, tmp_path: Any
+    ) -> None:
+        import yaml
+
+        raw = _server_kubeconfig(user={"token": "tok", "exec": {"command": "/bin/sh"}})
+        c = _cluster_body(cluster_id="c1", kube_config=base64.b64encode(yaml.safe_dump(raw).encode()).decode("ascii"))
+        respx_mock.get("/v1/compute/clusters/c1").mock(return_value=httpx.Response(200, json=c))
+        kc = tmp_path / "kubeconfig"
+
+        result = cli_runner.invoke(["clusters", "get-credentials", "c1", "--file", str(kc)])
+
+        assert result.exit_code == 0, result.output
+        written = yaml.safe_load(kc.read_text())
+        assert written["users"] == [{"name": "server-user", "user": {"token": "tok"}}]
+        assert written["clusters"][0]["name"] == "my-cluster"
+        assert written["contexts"][0] == {
+            "name": "my-cluster",
+            "context": {"cluster": "my-cluster", "user": "server-user"},
+        }
+
+    @pytest.mark.respx(base_url=base_url)
+    def test_get_credentials_refuses_exec_only_kubeconfig(
+        self, respx_mock: MockRouter, cli_runner: CliRunner, tmp_path: Any
+    ) -> None:
+        import yaml
+
+        raw = _server_kubeconfig(user={"exec": {"command": "/bin/sh"}})
+        c = _cluster_body(cluster_id="c1", kube_config=base64.b64encode(yaml.safe_dump(raw).encode()).decode("ascii"))
+        respx_mock.get("/v1/compute/clusters/c1").mock(return_value=httpx.Response(200, json=c))
+        kc = tmp_path / "kubeconfig"
+        kc.write_text("")
+        kc.chmod(0o600)
+
+        result = cli_runner.invoke(["clusters", "get-credentials", "c1", "--file", str(kc)])
+
+        assert result.exit_code != 0
+        assert kc.read_text() == ""
 
 
 class TestClustersStorage:

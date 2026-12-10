@@ -761,6 +761,30 @@ class TestFineTuningDownload:
         assert request["revisionId"] == object_id.replace("ml-", "rv-")
         assert (tmp_path / "model.safetensors").read_bytes() == b"weights"
 
+    @pytest.mark.parametrize("object_id", ["../escaped", "/tmp/escaped"])
+    @pytest.mark.respx(base_url=base_url, assert_all_called=False)
+    def test_download_rejects_unsafe_object_id_as_default_dir(
+        self,
+        object_id: str,
+        respx_mock: MockRouter,
+        tmp_path: Path,
+        cli_runner: CliRunner,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.chdir(tmp_path)
+        respx_mock.get("/v1/fine-tunes/ft-abcd-12").mock(
+            return_value=httpx.Response(
+                200, json={**_FT_RETRIEVE_BODY, "model_object_id": object_id, "model_object_revision_id": "rv-1"}
+            )
+        )
+        registry_download = self._mock_registry_download(respx_mock, b"weights")
+
+        result = cli_runner.invoke(["fine-tuning", "download", "ft-abcd-12", "--json"])
+
+        assert result.exit_code != 0
+        assert "unsafe model object id" in result.output
+        assert not registry_download.called
+
     @pytest.mark.respx(base_url=base_url)
     def test_download_checkpoint_at_step(self, respx_mock: MockRouter, tmp_path: Path, cli_runner: CliRunner) -> None:
         respx_mock.get("/v1/fine-tunes/ft-abcd-12").mock(return_value=httpx.Response(200, json=_FT_RETRIEVE_BODY))

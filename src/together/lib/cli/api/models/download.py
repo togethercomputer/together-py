@@ -5,7 +5,7 @@ import shutil
 import asyncio
 import tempfile
 from typing import Any, Literal, Optional, cast
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from dataclasses import dataclass
 from typing_extensions import Annotated
 
@@ -64,6 +64,8 @@ def _download_failure_diagnostic(exc: ValueError) -> str:
         return "Hugging Face model download requires a project-qualified model name"
     if message == "download response missing file path":
         return "Model download response is missing a file path"
+    if message.startswith("unsafe "):
+        return "Model download response contains an unsafe path"
     if message.startswith("insufficient disk space"):
         return "Insufficient disk space for model download"
     if message == "could not resolve latest revision":
@@ -83,6 +85,13 @@ def _normalize_files(files: list[str] | None) -> list[str]:
             if path:
                 out.append(path)
     return out
+
+
+def check_relative_path(path: str, what: str) -> None:
+    """Reject a server-supplied path that is absolute or could climb out of its directory."""
+    pure = PurePosixPath(path)
+    if not path or "\\" in path or pure.is_absolute() or PureWindowsPath(path).drive or ".." in pure.parts:
+        raise ValueError(f"unsafe {what} from server: {path!r}")
 
 
 def _as_int(value: Any) -> int:
@@ -111,6 +120,7 @@ def _parse_remote_files(payload: list[dict[str, Any]]) -> list[RemoteFile]:
         path = str(remote.get("path") or "")
         if not path:
             raise ValueError("download response missing file path")
+        check_relative_path(path, "file path")
         raw_parts = list(cast(list[dict[str, Any]], remote.get("parts") or []))
         parts: list[RemotePart] = []
         offset = 0
@@ -209,6 +219,9 @@ async def _download_file(
     progress: DownloadProgressTracker | None = None,
 ) -> None:
     dest = base_path / file.path
+    root = base_path.resolve()
+    if not dest.parent.resolve().is_relative_to(root):
+        raise ValueError(f"unsafe file path from server: {file.path!r} resolves outside {root}")
     if await _should_skip(file, dest):
         if progress is not None:
             await progress.bytes_completed(file.size)
@@ -302,6 +315,9 @@ async def _download_model_files(
 
     dst = local_path
     if hf_format:
+        check_relative_path(rev, "revision id")
+        if len(PurePosixPath(rev).parts) != 1:
+            raise ValueError(f"unsafe revision id from server: {rev!r}")
         dst = _huggingface_snapshot_path(local_path, object_id, rev)
 
     total_bytes = sum(file.size for file in remote_files)

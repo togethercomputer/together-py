@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 import stat
 import errno
-from typing import Any, Optional, Annotated
+from typing import Any, Optional, Annotated, cast
 from pathlib import Path
 
 from cyclopts import Parameter
@@ -15,6 +15,13 @@ from together.lib.cli.utils._console import console
 from together.lib.cli.utils._json_mode import exit_with_message
 from together.lib.cli.components.loader import show_loading_status
 from together.lib.cli.utils._cli_extras import CLI_EXTRAS_INSTALL_COMMAND
+
+# Fields copied from the server's kubeconfig; everything else (exec plugins, auth providers,
+# file references, proxies, TLS overrides) is dropped so the server cannot make kubectl run
+# programs or read local files.
+_CLUSTER_FIELDS = ("server", "certificate-authority-data", "tls-server-name")
+_USER_FIELDS = ("token", "client-certificate-data", "client-key-data")
+_CONTEXT_FIELDS = ("cluster", "user", "namespace")
 
 
 async def get_credentials(
@@ -143,7 +150,7 @@ async def get_credentials(
         return
 
     kube_config_dict: Optional[dict[str, Any]] = safe_load(kube_config_path.read_text())
-    incoming_config_dict: dict[str, Any] = safe_load(kube_config)
+    incoming_config_dict = _sanitize_kubeconfig(safe_load(kube_config))
     if context_name is None:
         context_name = cluster.cluster_name
     incoming_config_dict["contexts"][0]["name"] = context_name
@@ -172,6 +179,60 @@ async def get_credentials(
         stream.write(dump(kube_config_dict))
 
     console.print(f"Kubeconfig written to {kube_config_path}")
+
+
+def _as_mapping(value: object) -> Optional[dict[str, Any]]:
+    return cast(dict[str, Any], value) if isinstance(value, dict) else None
+
+
+def _pick(raw_entry: object, key: str, fields: tuple[str, ...]) -> dict[str, Any]:
+    entry = _as_mapping(raw_entry)
+    if entry is None or not isinstance(entry.get("name"), str):
+        raise TogetherError("Cluster kubeconfig has an entry without a name.")
+    body = _as_mapping(entry.get(key))
+    if body is None:
+        raise TogetherError(f"Cluster kubeconfig entry {entry['name']} has no {key}.")
+    picked = {f: body[f] for f in fields if isinstance(body.get(f), str)}
+    return {"name": entry["name"], key: picked}
+
+
+def _sanitize_kubeconfig(raw_doc: object) -> dict[str, Any]:
+    """Rebuild the server's kubeconfig from allow-listed fields only."""
+    raw = _as_mapping(raw_doc)
+    if raw is None:
+        raise TogetherError("Cluster kubeconfig is not a YAML mapping.")
+    sections: dict[str, list[Any]] = {}
+    for key in ("clusters", "users", "contexts"):
+        value: object = raw.get(key)
+        if not isinstance(value, list) or not value:
+            raise TogetherError(f"Cluster kubeconfig has no {key}.")
+        sections[key] = cast(list[Any], value)
+
+    clusters = [_pick(c, "cluster", _CLUSTER_FIELDS) for c in sections["clusters"]]
+    users = [_pick(u, "user", _USER_FIELDS) for u in sections["users"]]
+    contexts = [_pick(c, "context", _CONTEXT_FIELDS) for c in sections["contexts"]]
+
+    for c in clusters:
+        if not c["cluster"].get("server", "").startswith("https://"):
+            raise TogetherError(f"Cluster kubeconfig entry {c['name']} has no https server URL.")
+    for u in users:
+        creds = u["user"]
+        if "token" not in creds and not ("client-certificate-data" in creds and "client-key-data" in creds):
+            raise TogetherError(
+                f"Cluster kubeconfig user {u['name']} uses an unsupported credential type "
+                "(only token and inline client certificates are accepted)."
+            )
+
+    sanitized: dict[str, Any] = {
+        "apiVersion": "v1",
+        "kind": "Config",
+        "clusters": clusters,
+        "users": users,
+        "contexts": contexts,
+    }
+    if isinstance(raw.get("current-context"), str):
+        sanitized["current-context"] = raw["current-context"]
+    return sanitized
 
 
 def _handle_merge(existing: dict[str, Any], addition: dict[str, Any], key: str, overwrite_existing: bool) -> None:
