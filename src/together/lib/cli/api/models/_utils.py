@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import shlex
 from typing import Literal, cast
 
 from rich.rule import Rule
@@ -204,6 +205,33 @@ def _readable_certification_target(target: str) -> str:
     return _CERTIFICATION_TARGET_LABELS.get(target, _format_enum_suffix(target, "CERTIFICATION_TARGET_"))
 
 
+def _custom_engine_fields(model_config: Config) -> list[tuple[str, str]]:
+    """Detail lines for a custom-engine config; its fields aren't in the SDK
+    types yet, so they're read from the raw response."""
+    raw = model_config.to_dict()
+    if raw.get("engineType") != "ENGINE_TYPE_CUSTOM":
+        return []
+    from together.lib.cli.api.models.configs.custom import spec_from_config
+
+    spec = spec_from_config(raw)
+    out: list[tuple[str, str]] = [("Engine", "Custom")]
+    if spec["description"]:
+        out.append(("Description", str(spec["description"])))
+    if spec["maxRunningRequests"] is not None:
+        out.append(("Max requests", str(spec["maxRunningRequests"])))
+    out.append(("Instance type", str(spec["instanceTypeId"])))
+    out.append(("Image", str(spec["image"])))
+    words: list[str] = [*spec["command"], *spec["args"]]
+    if words:
+        out.append(("Command", shlex.join(words)))
+    env: dict[str, str] = spec["env"]
+    for name, value in sorted(env.items()):
+        out.append(("Env", f"{name}={value}"))
+    if spec.get("memory"):
+        out.append(("Memory", str(spec["memory"])))
+    return out
+
+
 def print_config_detail(model_config: Config) -> None:
     _print_detail_header("Config Details", model_config.id)
     _print_detail_line("ID", model_config.id)
@@ -213,6 +241,10 @@ def print_config_detail(model_config: Config) -> None:
         _print_detail_line("Draft model", model_config.draft_model)
     if channels := format_config_channels(model_config):
         _print_detail_line("Channels", channels)
+    custom = _custom_engine_fields(model_config)
+    if custom:
+        for label, value in custom:
+            _print_detail_line(label, value)
     _print_detail_footer()
 
     if model_config.selectors:
