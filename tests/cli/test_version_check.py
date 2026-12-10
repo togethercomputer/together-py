@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+import sys
 import json
 import threading
 import subprocess
@@ -213,7 +215,7 @@ async def test_version_check_prompts_and_upgrades_on_tty(monkeypatch: pytest.Mon
     await version_check.inform(non_interactive=False, allow_prompt=True)
 
     confirm.assert_awaited_once_with("Upgrade the Together CLI now?")
-    run.assert_called_once_with(["upgrade"], check=False)
+    run.assert_called_once_with(["upgrade"], check=False, cwd=_version_check._upgrade_cwd())
     assert "upgraded" in output.print.call_args.args[0]
 
 
@@ -294,8 +296,9 @@ async def test_version_check_informs_again_after_ttl(monkeypatch: pytest.MonkeyP
     )
 
 
-def _which(available: set[str]) -> Callable[[str], str | None]:
-    def which(name: str) -> str | None:
+def _which(available: set[str]) -> Callable[..., str | None]:
+    def which(name: str, path: str | None = None) -> str | None:
+        del path
         if name in available:
             return f"/usr/bin/{name}"
         return None
@@ -308,9 +311,9 @@ def test_upgrade_command_for_uv_tool_includes_cli_extra(monkeypatch: pytest.Monk
     monkeypatch.setattr(_version_check.sys, "executable", str(executable))
     monkeypatch.setattr(_version_check.shutil, "which", _which({"uv", "pipx"}))
 
-    assert _version_check._upgrade_command() == ["uv", "tool", "install", "together[cli]", "--upgrade"]
+    assert _version_check._upgrade_command() == ["/usr/bin/uv", "tool", "install", "together[cli]", "--upgrade"]
     assert _version_check._format_command(_version_check._upgrade_command()) == (
-        "uv tool install 'together[cli]' --upgrade"
+        "/usr/bin/uv tool install 'together[cli]' --upgrade"
     )
 
 
@@ -319,16 +322,18 @@ def test_upgrade_command_for_pipx_includes_cli_extra(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(_version_check.sys, "executable", str(executable))
     monkeypatch.setattr(_version_check.shutil, "which", _which({"pipx", "uv"}))
 
-    assert _version_check._upgrade_command() == ["pipx", "install", "together[cli]", "--force"]
-    assert _version_check._format_command(_version_check._upgrade_command()) == "pipx install 'together[cli]' --force"
+    assert _version_check._upgrade_command() == ["/usr/bin/pipx", "install", "together[cli]", "--force"]
+    assert _version_check._format_command(_version_check._upgrade_command()) == (
+        "/usr/bin/pipx install 'together[cli]' --force"
+    )
 
 
 def test_format_command_quotes_cli_extra_on_windows(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(_version_check.sys, "platform", "win32")
 
     assert _version_check._format_command(
-        [r"C:\Program Files\Python\python.exe", "-m", "pip", "install", "--upgrade", "together[cli]"]
-    ) == (r'"C:\Program Files\Python\python.exe" -m pip install --upgrade "together[cli]"')
+        [r"C:\Program Files\Python\python.exe", "-I", "-m", "pip", "install", "--upgrade", "together[cli]"]
+    ) == (r'"C:\Program Files\Python\python.exe" -I -m pip install --upgrade "together[cli]"')
 
 
 def test_upgrade_command_for_pip_includes_cli_extra(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -338,6 +343,7 @@ def test_upgrade_command_for_pip_includes_cli_extra(monkeypatch: pytest.MonkeyPa
 
     assert _version_check._upgrade_command() == [
         str(executable),
+        "-I",
         "-m",
         "pip",
         "install",
@@ -345,8 +351,84 @@ def test_upgrade_command_for_pip_includes_cli_extra(monkeypatch: pytest.MonkeyPa
         "together[cli]",
     ]
     assert _version_check._format_command(_version_check._upgrade_command()) == (
-        f"{executable} -m pip install --upgrade 'together[cli]'"
+        f"{executable} -I -m pip install --upgrade 'together[cli]'"
     )
+
+
+def test_absolute_which_ignores_relative_path_entries(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    relative_bin = tmp_path / "rel-bin"
+    relative_bin.mkdir()
+    relative_uv = relative_bin / "uv"
+    relative_uv.write_text("#!/bin/sh\n", encoding="utf-8")
+    relative_uv.chmod(0o755)
+
+    absolute_bin = tmp_path / "abs-bin"
+    absolute_bin.mkdir()
+    absolute_uv = absolute_bin / "uv"
+    absolute_uv.write_text("#!/bin/sh\n", encoding="utf-8")
+    absolute_uv.chmod(0o755)
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", f"rel-bin{os.pathsep}{absolute_bin}")
+
+    assert _version_check._absolute_which("uv") == str(absolute_uv)
+
+    monkeypatch.setenv("PATH", "rel-bin")
+    assert _version_check._absolute_which("uv") is None
+
+
+def test_upgrade_command_ignores_relative_uv_on_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    executable = tmp_path / "uv" / "tools" / "together" / "bin" / "python"
+    relative_bin = tmp_path / "bin"
+    relative_bin.mkdir()
+    (relative_bin / "uv").write_text("#!/bin/sh\n", encoding="utf-8")
+    (relative_bin / "uv").chmod(0o755)
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", "bin")
+    monkeypatch.setattr(_version_check.sys, "executable", str(executable))
+
+    assert _version_check._upgrade_command() == [
+        str(executable),
+        "-I",
+        "-m",
+        "pip",
+        "install",
+        "--upgrade",
+        "together[cli]",
+    ]
+
+
+def test_run_upgrade_does_not_load_planted_pip_module(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    marker = tmp_path / "planted-pip-loaded"
+    planted_source = (
+        f"from pathlib import Path\nPath({str(marker)!r}).write_text('yes', encoding='utf-8')\nraise SystemExit(42)\n"
+    )
+    project_dir = tmp_path / "project"
+    safe_cwd = tmp_path / "safe-cwd"
+    project_dir.mkdir()
+    safe_cwd.mkdir()
+    # Plant in both the project directory and the upgrade cwd so neither cwd alone
+    # is enough — isolated mode (-I) must keep the fake pip module off sys.path.
+    (project_dir / "pip.py").write_text(planted_source, encoding="utf-8")
+    (safe_cwd / "pip.py").write_text(planted_source, encoding="utf-8")
+    monkeypatch.chdir(project_dir)
+    monkeypatch.setattr(_version_check, "_upgrade_cwd", lambda: str(safe_cwd))
+
+    poisoned = subprocess.run(
+        [sys.executable, "-m", "pip", "--version"],
+        cwd=project_dir,
+        check=False,
+    )
+    assert poisoned.returncode == 42
+    assert marker.exists()
+    marker.unlink()
+
+    result = _version_check._run_upgrade([sys.executable, "-I", "-m", "pip", "--version"])
+    # Isolation + safe cwd must keep the planted module from running even when
+    # the real pip package is absent from the interpreter environment.
+    assert not marker.exists()
+    assert result.returncode != 42
 
 
 def _prepare_outdated_cli(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, output: MagicMock) -> None:
@@ -375,7 +457,7 @@ async def test_version_check_prints_cli_extra_when_non_interactive(
 
     rendered = _printed(output)
     assert "1.0.0 → 1.1.0" in rendered
-    assert f"Upgrade with: [bold]{executable} -m pip install --upgrade 'together\\[cli]'[/bold]" in rendered
+    assert f"Upgrade with: [bold]{executable} -I -m pip install --upgrade 'together\\[cli]'[/bold]" in rendered
 
 
 async def test_version_check_prints_cli_extra_when_prompt_not_allowed(
@@ -393,13 +475,13 @@ async def test_version_check_prints_cli_extra_when_prompt_not_allowed(
     await version_check.inform(non_interactive=False, allow_prompt=False)
 
     confirm.assert_not_awaited()
-    assert f"Upgrade with: [bold]{executable} -m pip install --upgrade 'together\\[cli]'[/bold]" in _printed(output)
+    assert f"Upgrade with: [bold]{executable} -I -m pip install --upgrade 'together\\[cli]'[/bold]" in _printed(output)
 
 
 async def test_version_check_prompt_upgrades_with_cli_extra(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     output = MagicMock()
     confirm = AsyncMock(return_value=True)
-    run = MagicMock(return_value=subprocess.CompletedProcess(["uv"], returncode=0))
+    run = MagicMock(return_value=subprocess.CompletedProcess(["/usr/bin/uv"], returncode=0))
     executable = tmp_path / "uv" / "tools" / "together" / "bin" / "python"
     _prepare_outdated_cli(monkeypatch, tmp_path, output)
     monkeypatch.setattr(_version_check.sys, "executable", str(executable))
@@ -411,7 +493,11 @@ async def test_version_check_prompt_upgrades_with_cli_extra(monkeypatch: pytest.
     await version_check.inform(non_interactive=False, allow_prompt=True)
 
     confirm.assert_awaited_once_with("Upgrade the Together CLI now?")
-    run.assert_called_once_with(["uv", "tool", "install", "together[cli]", "--upgrade"], check=False)
+    run.assert_called_once_with(
+        ["/usr/bin/uv", "tool", "install", "together[cli]", "--upgrade"],
+        check=False,
+        cwd=_version_check._upgrade_cwd(),
+    )
 
 
 async def test_version_check_declined_prompt_prints_cli_extra(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -427,7 +513,7 @@ async def test_version_check_declined_prompt_prints_cli_extra(monkeypatch: pytes
     await version_check.inform(non_interactive=False, allow_prompt=True)
 
     confirm.assert_awaited_once()
-    assert "Upgrade later with: [bold]pipx install 'together\\[cli]' --force[/bold]" in _printed(output)
+    assert "Upgrade later with: [bold]/usr/bin/pipx install 'together\\[cli]' --force[/bold]" in _printed(output)
 
 
 def test_write_cached_version_preserves_informed_at(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

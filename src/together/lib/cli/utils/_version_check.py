@@ -7,6 +7,7 @@ import time
 import shlex
 import shutil
 import asyncio
+import tempfile
 import subprocess
 import urllib.request
 from typing import cast
@@ -172,15 +173,45 @@ def _path_contains(path: Path, *parts: str) -> bool:
     return any(normalized[index : index + len(expected)] == expected for index in range(len(normalized)))
 
 
+def _absolute_which(name: str) -> str | None:
+    """Resolve ``name`` from PATH using only absolute PATH entries.
+
+    Relative PATH entries (``.``, ``bin``, …) can point at a malicious
+    project directory, so they must not participate in upgrade tool lookup.
+    """
+    path_env = os.environ.get("PATH", os.defpath)
+    absolute_dirs = [entry for entry in path_env.split(os.pathsep) if entry and os.path.isabs(entry)]
+    if not absolute_dirs:
+        return None
+    return shutil.which(name, path=os.pathsep.join(absolute_dirs))
+
+
+def _upgrade_cwd() -> str:
+    """Directory for the upgrade subprocess that is outside the caller's project."""
+    return tempfile.gettempdir()
+
+
+def _interpreter_path() -> str:
+    return os.path.abspath(sys.executable)
+
+
 def _upgrade_command() -> list[str]:
-    executable = Path(sys.executable)
-    if shutil.which("uv") and _path_contains(executable, "uv", "tools"):
-        return ["uv", "tool", "install", _CLI_UPGRADE_SPEC, "--upgrade"]
+    executable = Path(_interpreter_path())
+    uv = _absolute_which("uv")
+    if uv is not None and _path_contains(executable, "uv", "tools"):
+        return [uv, "tool", "install", _CLI_UPGRADE_SPEC, "--upgrade"]
     # `pipx upgrade together[cli]` looks up a venv named "together[cli]" and fails.
     # Reinstalling with --force is what actually adds the extra to an existing tool.
-    if shutil.which("pipx") and _path_contains(executable, "pipx", "venvs"):
-        return ["pipx", "install", _CLI_UPGRADE_SPEC, "--force"]
-    return [sys.executable, "-m", "pip", "install", "--upgrade", _CLI_UPGRADE_SPEC]
+    pipx = _absolute_which("pipx")
+    if pipx is not None and _path_contains(executable, "pipx", "venvs"):
+        return [pipx, "install", _CLI_UPGRADE_SPEC, "--force"]
+    # Isolated mode (-I) ignores PYTHON* env vars and does not add cwd to sys.path,
+    # so a planted ``pip`` module in the project directory cannot run.
+    return [_interpreter_path(), "-I", "-m", "pip", "install", "--upgrade", _CLI_UPGRADE_SPEC]
+
+
+def _run_upgrade(command: list[str]) -> subprocess.CompletedProcess[bytes]:
+    return subprocess.run(command, check=False, cwd=_upgrade_cwd())
 
 
 def _format_command(command: list[str]) -> str:
@@ -242,7 +273,7 @@ class VersionCheck:
                 error_console.print(f"Upgrade later with: [bold]{command_text}[/bold]")
                 return
 
-            result = await asyncio.to_thread(subprocess.run, command, check=False)
+            result = await asyncio.to_thread(_run_upgrade, command)
             if result.returncode == 0:
                 error_console.print("[success]Together CLI upgraded. The new version will be used next time.[/success]")
             else:
