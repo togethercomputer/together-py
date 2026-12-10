@@ -396,7 +396,6 @@ class State:
     _config_dir: Path
     _project_name: str
     _secrets_initialized: bool = False
-    registry_base_path: str = ""
     secrets: dict[str, str] = field(default_factory=dict[str, str])
 
     @classmethod
@@ -413,19 +412,17 @@ class State:
         The state file structure is:
         {
           "project-name-1": {
-            "registry_base_path": "...",
             "secrets": {...}
           },
           "project-name-2": {...}
         }
         """
         try:
-            all_data = json.loads(_project_path(config_dir, ".jig.json").read_text())
+            all_data = json.loads((config_dir / ".jig.json").read_text())
             # is our project in the nested state format?
             if isinstance(project_data := all_data.get(project_name), dict):
                 return cls.from_dict(config_dir, project_name, **project_data)
             # top-level secrets project field is set, but not migrated
-            # (don't care about registry base path)
             if "secrets" in all_data:
                 return cls.from_dict(config_dir, project_name, **all_data)
             # state exists but our project isn't in it
@@ -668,18 +665,16 @@ class Jig:
     def state(self) -> State:
         return State.load(self.config._path.parent, self.name)
 
-    def _api_registry_base_path(self) -> str:
+    @cached_property
+    def _registry_base_path(self) -> str:
+        # Not cached in .jig.json: that file can come from someone else, and this host gets the API key.
         res = self.together.get("/v1/image-repositories/base-path", cast_to=httpx.Response)
         # strip protocol for docker image format
         return str(res.json()["base-path"]).split("://", 1)[-1]
 
     def registry(self) -> str:
         """Get registry and namespace for current user"""
-
-        if not self.state.registry_base_path:
-            self.state.registry_base_path = self._api_registry_base_path()
-            self.state.save()
-        return self.state.registry_base_path + "/"
+        return self._registry_base_path + "/"
 
     def image(self, tag: str) -> str:
         return f"{self.registry()}{self.name}:{tag}"
@@ -873,30 +868,17 @@ class Jig:
         if warmup:
             _build_warm_image(image)
 
-    def _docker_login(self) -> None:
-        """Log in to the registry the API names for this user.
-
-        .jig.json is project-local and may come from someone else, so its cached
-        registry_base_path never decides where the credential is sent."""
+    def _docker_login(self, host: str) -> None:
+        login_cmd = ["docker", "login", host, "--username", "user", "--password-stdin"]
         password = (self.together.api_key or "").strip()
         if not password:
             raise JigError("Not authenticated. Run `tg login` or set TOGETHER_API_KEY.")
-        base_path = self._api_registry_base_path()
-        if self.state.registry_base_path != base_path:
-            if self.state.registry_base_path:
-                console.print(
-                    f"\N{WARNING SIGN} Ignoring registry {self.state.registry_base_path} from .jig.json, using {base_path}"
-                )
-            self.state.registry_base_path = base_path
-            self.state.save()
-        host = base_path.split("/")[0]
-        login_cmd = ["docker", "login", host, "--username", "user", "--password-stdin"]
         if subprocess.run(login_cmd, input=password, text=True).returncode != 0:
             raise JigError("Registry login failed")
 
     def push(self, tag: str = "latest") -> None:
-        self._docker_login()
         image = self.image(tag)
+        self._docker_login(self.registry().split("/")[0])
 
         console.print(f"Pushing {image}")
         self._metadata_path(tag).unlink(missing_ok=True)
@@ -939,6 +921,7 @@ class Jig:
         straight to the registry as zstd, skipping the daemon-side export entirely.
         Falls back to separate build + push when JIG_DISABLE_BUILDX is set.
         """
+        image = self.image(tag)
         if os.getenv("JIG_DISABLE_BUILDX"):
             self.build(tag, False, docker_args)
             self.push(tag)
@@ -947,8 +930,7 @@ class Jig:
         if not builder:
             raise JigError("`docker buildx` is required to build images.")
 
-        self._docker_login()
-        image = self.image(tag)
+        self._docker_login(self.registry().split("/")[0])
 
         if not _dockerfile(self.config):
             console.print(
@@ -1456,11 +1438,7 @@ def init(
 ) -> None:
     """Initialize jig configuration."""
     _ = config
-    try:
-        pyproject = _project_path(Path.cwd(), "pyproject.toml")
-    except JigError as e:
-        _jig_fail(str(e))
-    if pyproject.exists():
+    if (pyproject := Path("pyproject.toml")).exists():
         if is_json_mode():
             emit_json(
                 {
