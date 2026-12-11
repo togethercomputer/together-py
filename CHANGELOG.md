@@ -1,5 +1,48 @@
 # Changelog
 
+## [3.7.0](https://github.com/togethercomputer/together-py/compare/v3.6.0...v3.7.0) (2026-12-11)
+
+
+### Features
+
+* **billing:** add organization billing usage endpoint ([5980515](https://github.com/togethercomputer/together-py/commit/5980515a76947236e09cfdcec57ade22ad58a7a5))
+* **cli:** `tg models configs ls --channel` and a Channels column [MLE-9331] ([419a990](https://github.com/togethercomputer/together-py/commit/419a990f368dd850e1c7f9ba590c7baf5c78d6ea))
+* **cli:** identify CLI API requests ([#707](https://github.com/togethercomputer/together-py/issues/707)) ([31ec2ca](https://github.com/togethercomputer/together-py/commit/31ec2caa11e75e601ff01e793bf1afd577e9ae24))
+* **cli:** tg models configs ls --channel and a Channels column ([#203](https://github.com/togethercomputer/together-py/issues/203)) ([419a990](https://github.com/togethercomputer/together-py/commit/419a990f368dd850e1c7f9ba590c7baf5c78d6ea))
+* **configs:** add release channel filter and membership to model config listing ([285a912](https://github.com/togethercomputer/together-py/commit/285a9125862f3bc1e216ceee57c007ac14e91ee2))
+* **files:** document account standing errors on file upload ([3d8342a](https://github.com/togethercomputer/together-py/commit/3d8342a42b591e8131d22ba4c08543b99f296f57))
+* **fine-tuning:** Update CLI download command to download checkpoints from the model registry ([#704](https://github.com/togethercomputer/together-py/issues/704)) ([abaeb62](https://github.com/togethercomputer/together-py/commit/abaeb6200c7b3a8ade136664eecbd4c2ceb5f948))
+* **responses:** add OpenAI Responses API endpoint spec ([8ab2879](https://github.com/togethercomputer/together-py/commit/8ab2879ef41a3cb54c01fa3af7cd11bdb27f1834))
+* split billing usage line items into usage and fixed variants ([ca203b5](https://github.com/togethercomputer/together-py/commit/ca203b5624d0352cded12cf4d2215452e531e6c3))
+
+
+### Bug Fixes
+
+* **cli:** drop the serverless config channel option ([#206](https://github.com/togethercomputer/together-py/issues/206)) ([bc426fe](https://github.com/togethercomputer/together-py/commit/bc426fee2e2d42cb83e8b8f19652de94ceedc899))
+* **cli:** drop the serverless config channel option [MLE-9331] ([bc426fe](https://github.com/togethercomputer/together-py/commit/bc426fee2e2d42cb83e8b8f19652de94ceedc899))
+* isolate CLI self-upgrade from the project directory ([#712](https://github.com/togethercomputer/together-py/issues/712)) ([a1bc0dc](https://github.com/togethercomputer/together-py/commit/a1bc0dcfbb3d1d878e59fc5a9a83127efd81884b))
+* **jig:** trust the API, not .jig.json, for registry and file writes (MYTH-695) ([#710](https://github.com/togethercomputer/together-py/issues/710)) ([ad7421e](https://github.com/togethercomputer/together-py/commit/ad7421edea915f0263c72f86d201cfda325631f3))
+* **security:** verify TLS against the real host for underscore base URLs ([#713](https://github.com/togethercomputer/together-py/issues/713)) ([cec8935](https://github.com/togethercomputer/together-py/commit/cec89358c11f98e0531ac97df38a263fa7facf50))
+* **whoami:** remove the unused 504 response ([80373e4](https://github.com/togethercomputer/together-py/commit/80373e4dc054965db19abd122a72a3a91edfa71d))
+
+
+### Performance Improvements
+
+* **rl:** send operation requests up to 2 MiB directly ([#205](https://github.com/togethercomputer/together-py/issues/205)) ([bea65c7](https://github.com/togethercomputer/together-py/commit/bea65c7bf9e9317fb79000fbb78157fb75d87c9d))
+
+
+### Chores
+
+* Add CODEOWNERS ([#207](https://github.com/togethercomputer/together-py/issues/207)) ([1c41a79](https://github.com/togethercomputer/together-py/commit/1c41a79f16e3a716f445e9723a48771a10b6c688))
+
+
+### Documentation
+
+* remove deprecated Orpheus model from speech schema (MLE-9662) ([#829](https://github.com/togethercomputer/together-py/issues/829)) ([a2b4187](https://github.com/togethercomputer/together-py/commit/a2b418793c34d17abf7908083f79de1d9f93b60b))
+* **responses:** set store and background response examples to false ([c381c50](https://github.com/togethercomputer/together-py/commit/c381c509792a985aeeb36e56a6c77e950b26fc8a))
+* **responses:** shorten the stateless note on create response ([65d8e84](https://github.com/togethercomputer/together-py/commit/65d8e8404dcad35be2ff02d7c2085e291b496a92))
+* **whoami:** document organization API key responses ([325a0a9](https://github.com/togethercomputer/together-py/commit/325a0a90f7155c0480ce3f41461a48fdc1d4d7aa))
+
 ## [3.6.0](https://github.com/togethercomputer/together-py/compare/v3.5.0...v3.6.0) (2026-12-01)
 
 
