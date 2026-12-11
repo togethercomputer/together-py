@@ -81,6 +81,14 @@ class JigError(Exception):
     """Actionable runtime error"""
 
 
+def _project_path(base: Path, path: str | Path) -> Path:
+    """Resolve path against base, refusing any path (symlinks included) that lands outside base"""
+    resolved = (base / path).resolve()
+    if not resolved.is_relative_to(base.resolve()):
+        raise JigError(f"{path} resolves outside the project directory {base}; refusing to use it")
+    return resolved
+
+
 # == Configuration ==
 
 
@@ -388,7 +396,6 @@ class State:
     _config_dir: Path
     _project_name: str
     _secrets_initialized: bool = False
-    registry_base_path: str = ""
     secrets: dict[str, str] = field(default_factory=dict[str, str])
 
     @classmethod
@@ -405,7 +412,6 @@ class State:
         The state file structure is:
         {
           "project-name-1": {
-            "registry_base_path": "...",
             "secrets": {...}
           },
           "project-name-2": {...}
@@ -417,7 +423,6 @@ class State:
             if isinstance(project_data := all_data.get(project_name), dict):
                 return cls.from_dict(config_dir, project_name, **project_data)
             # top-level secrets project field is set, but not migrated
-            # (don't care about registry base path)
             if "secrets" in all_data:
                 return cls.from_dict(config_dir, project_name, **all_data)
             # state exists but our project isn't in it
@@ -427,7 +432,7 @@ class State:
 
     def save(self) -> None:
         """Save state for this project to .jig.json, preserves other projects' state"""
-        path = self._config_dir / ".jig.json"
+        path = _project_path(self._config_dir, ".jig.json")
 
         # load existing file to preserve other projects
         try:
@@ -553,7 +558,7 @@ def _dockerfile(config: JigConfig) -> bool:
     """Generate or update managed Dockerfile, returns False if user-managed"""
     dockerfile_path = Path(config.image.dockerfile_path)
     if not dockerfile_path.exists():
-        dockerfile_path.write_text(_generate_dockerfile(config))
+        _project_path(Path.cwd(), dockerfile_path).write_text(_generate_dockerfile(config))
         console.print("\N{CHECK MARK} Generated Dockerfile")
         return True
 
@@ -563,7 +568,7 @@ def _dockerfile(config: JigConfig) -> bool:
 
     suggested = _generate_dockerfile(config)
     if current != suggested:
-        dockerfile_path.write_text(suggested)
+        _project_path(Path.cwd(), dockerfile_path).write_text(suggested)
         console.print("\N{CHECK MARK} Updated Dockerfile")
     return True
 
@@ -660,23 +665,23 @@ class Jig:
     def state(self) -> State:
         return State.load(self.config._path.parent, self.name)
 
+    @cached_property
+    def _registry_base_path(self) -> str:
+        # Not cached in .jig.json: that file can come from someone else, and this host gets the API key.
+        res = self.together.get("/v1/image-repositories/base-path", cast_to=httpx.Response)
+        # strip protocol for docker image format
+        return str(res.json()["base-path"]).split("://", 1)[-1]
+
     def registry(self) -> str:
         """Get registry and namespace for current user"""
-
-        if not self.state.registry_base_path:
-            res = self.together.get("/v1/image-repositories/base-path", cast_to=httpx.Response)
-            response = res.json()
-            # strip protocol for docker image format
-            self.state.registry_base_path = response["base-path"].split("://", 1)[-1]
-            self.state.save()
-        return self.state.registry_base_path + "/"
+        return self._registry_base_path + "/"
 
     def image(self, tag: str) -> str:
         return f"{self.registry()}{self.name}:{tag}"
 
     def _metadata_path(self, tag: str) -> Path:
         """Path for buildx --metadata-file output, used to recover the pushed digest cross-process."""
-        return self.config._path.parent / f".jig-{self.name}-{tag}.metadata.json"
+        return _project_path(self.config._path.parent, f".jig-{self.name}-{tag}.metadata.json")
 
     def image_with_digest(self, tag: str = "latest") -> str:
         image = self.image(tag)
@@ -1433,7 +1438,8 @@ def init(
 ) -> None:
     """Initialize jig configuration."""
     _ = config
-    if (pyproject := Path("pyproject.toml")).exists():
+    # is_symlink: exists() is False for a dangling link, and write_text would follow it out of the tree
+    if (pyproject := Path("pyproject.toml")).exists() or pyproject.is_symlink():
         if is_json_mode():
             emit_json(
                 {

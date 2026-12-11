@@ -849,6 +849,96 @@ regions = ["us-east", "eu-west-1"]
 """
 
 
+class TestBetaJigTrustBoundary:
+    """A project from someone else must not redirect the credential or jig's writes (MYTH-695)."""
+
+    def test_registry_comes_from_api_once_per_command(self) -> None:
+        calls: list[str] = []
+
+        def get(path: str, cast_to: Any) -> httpx.Response:
+            del cast_to
+            calls.append(path)
+            return httpx.Response(200, json={"base-path": "https://registry.together.xyz/proj"})
+
+        jig = _jig_mod.Jig.__new__(_jig_mod.Jig)
+        jig.__dict__["together"] = SimpleNamespace(get=get)
+
+        assert jig.registry() == "registry.together.xyz/proj/"
+        assert jig.registry() == "registry.together.xyz/proj/"
+        assert calls == ["/v1/image-repositories/base-path"]
+
+    def test_generates_dockerfile_inside_project(self, tmp_path: Path) -> None:
+        cfg = _image_jig_config(tmp_path)
+        with _chdir(tmp_path):
+            assert _jig_mod._dockerfile(cfg)
+        assert (tmp_path / "Dockerfile").read_text().startswith(_jig_mod.DOCKERFILE_MANAGED_MARKER)
+
+    @pytest.mark.parametrize("absolute", [False, True])
+    def test_refuses_dockerfile_path_outside_project(self, tmp_path: Path, absolute: bool) -> None:
+        project, outside = tmp_path / "project", tmp_path / "outside"
+        project.mkdir()
+        outside.mkdir()
+        cfg = _image_jig_config(project)
+        cfg.image.dockerfile_path = str(outside / "Dockerfile") if absolute else "../outside/Dockerfile"
+        with _chdir(project), pytest.raises(_jig_mod.JigError, match="outside the project directory"):
+            _jig_mod._dockerfile(cfg)
+        assert not (outside / "Dockerfile").exists()
+
+    def test_refuses_dockerfile_symlink_out_of_project(self, tmp_path: Path) -> None:
+        project, outside = tmp_path / "project", tmp_path / "outside"
+        project.mkdir()
+        outside.mkdir()
+        target = outside / "victim"
+        target.write_text(_jig_mod.DOCKERFILE_MANAGED_MARKER + "\nstale\n")
+        (project / "Dockerfile").symlink_to(target)
+        (project / "dangling").symlink_to(outside / "new-file")
+        cfg = _image_jig_config(project)
+        with _chdir(project):
+            with pytest.raises(_jig_mod.JigError, match="outside the project directory"):
+                _jig_mod._dockerfile(cfg)
+            cfg.image.dockerfile_path = "dangling"
+            with pytest.raises(_jig_mod.JigError, match="outside the project directory"):
+                _jig_mod._dockerfile(cfg)
+        assert target.read_text().endswith("stale\n")
+        assert not (outside / "new-file").exists()
+
+    def test_user_managed_dockerfile_outside_project_is_still_used(self, tmp_path: Path) -> None:
+        project = tmp_path / "project"
+        project.mkdir()
+        (tmp_path / "Dockerfile.shared").write_text("FROM scratch\n")
+        cfg = _image_jig_config(project)
+        cfg.image.dockerfile_path = "../Dockerfile.shared"
+        with _chdir(project):
+            assert _jig_mod._dockerfile(cfg) is False
+        assert (tmp_path / "Dockerfile.shared").read_text() == "FROM scratch\n"
+
+    def test_refuses_jig_json_symlink_out_of_project(self, tmp_path: Path) -> None:
+        project, victim = tmp_path / "project", tmp_path / "victim.json"
+        project.mkdir()
+        victim.write_text("{}")
+        (project / ".jig.json").symlink_to(victim)
+        with pytest.raises(_jig_mod.JigError, match="outside the project directory"):
+            _jig_mod.State(_config_dir=project, _project_name=_DEPLOY_NAME).save()
+        assert victim.read_text() == "{}"
+
+    def test_init_does_not_follow_dangling_pyproject_symlink(self, tmp_path: Path) -> None:
+        project, outside = tmp_path / "project", tmp_path / "outside"
+        project.mkdir()
+        outside.mkdir()
+        (project / "pyproject.toml").symlink_to(outside / "new-file")
+        with _chdir(project):
+            _jig_mod.init(config=cast(Any, None))
+        assert not (outside / "new-file").exists()
+
+    def test_refuses_metadata_path_escaping_project(self, tmp_path: Path) -> None:
+        project = tmp_path / "project"
+        (project / ".jig-..").mkdir(parents=True)
+        cfg = _image_jig_config(project)
+        jig = SimpleNamespace(config=cfg, name="../../../outside")
+        with pytest.raises(_jig_mod.JigError, match="outside the project directory"):
+            _jig_mod.Jig._metadata_path(cast(Any, jig), "latest")
+
+
 class TestBetaJigPlacement:
     def _deploy_payload(self, deploy: Any) -> dict[str, Any]:
         calls: list[dict[str, Any]] = []
