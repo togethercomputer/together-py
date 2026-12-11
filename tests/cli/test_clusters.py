@@ -1501,9 +1501,71 @@ def _server_kubeconfig(user: dict[str, Any] | None = None, cluster: dict[str, An
     }
 
 
+def _kubeconfig_with_current_context(value: Any) -> dict[str, Any]:
+    raw = _server_kubeconfig()
+    raw["current-context"] = value
+    return raw
+
+
 class TestClustersKubeconfigSanitize:
     def test_keeps_allow_listed_fields(self) -> None:
         assert _sanitize_kubeconfig(_server_kubeconfig()) == _server_kubeconfig()
+
+    def test_keeps_inline_client_certificate_namespace_and_tls_server_name(self) -> None:
+        raw = _server_kubeconfig(
+            user={"client-certificate-data": "Q0VSVA==", "client-key-data": "S0VZ"},
+            cluster={
+                "server": "HTTPS://k8s.example:6443",
+                "certificate-authority-data": "Q0EK",
+                "tls-server-name": "k8s.example",
+            },
+        )
+        raw["contexts"][0]["context"]["namespace"] = "jobs"
+
+        clean = _sanitize_kubeconfig(raw)
+
+        assert clean["users"][0]["user"] == {"client-certificate-data": "Q0VSVA==", "client-key-data": "S0VZ"}
+        assert clean["clusters"][0]["cluster"] == {
+            "server": "HTTPS://k8s.example:6443",
+            "certificate-authority-data": "Q0EK",
+            "tls-server-name": "k8s.example",
+        }
+        assert clean["contexts"][0]["context"]["namespace"] == "jobs"
+
+    def test_omits_missing_current_context(self) -> None:
+        raw = _server_kubeconfig()
+        del raw["current-context"]
+        assert "current-context" not in _sanitize_kubeconfig(raw)
+
+    @pytest.mark.parametrize(
+        ("raw", "message"),
+        [
+            (_server_kubeconfig(cluster={"server": "http://k8s.example:6443"}), "https URL"),
+            (_server_kubeconfig(cluster={"server": "file:///etc/passwd"}), "https URL"),
+            (_server_kubeconfig(cluster={"server": "not-a-url"}), "https URL"),
+            (_server_kubeconfig(cluster={"server": "https://k8s.example:bad"}), "https URL"),
+            (_server_kubeconfig(cluster={"server": "https://k8s.example:6443\n- evil: true"}), "https URL"),
+            (_server_kubeconfig(cluster={"server": {"host": "k8s.example"}}), "https URL"),
+            (_server_kubeconfig(user={"token": {"command": "/bin/sh"}}), "token"),
+            (_server_kubeconfig(user={"token": ""}), "token"),
+            (_server_kubeconfig(user={"exec": {"command": "/bin/sh"}}), "inline client certificate"),
+            (_server_kubeconfig(user={"client-certificate-data": "Q0VSVA=="}), "both an inline client certificate"),
+            (
+                _server_kubeconfig(
+                    cluster={
+                        "server": "https://k8s.example:6443",
+                        "certificate-authority-data": {"path": "/etc/passwd"},
+                    }
+                ),
+                "certificate-authority-data",
+            ),
+            (_kubeconfig_with_current_context({"name": "evil"}), "current-context"),
+            (_kubeconfig_with_current_context(1), "current-context"),
+        ],
+    )
+    def test_rejects_unsafe_values(self, raw: dict[str, Any], message: str) -> None:
+        with pytest.raises(TogetherError, match=message):
+            _sanitize_kubeconfig(raw)
 
     def test_drops_exec_file_refs_proxy_and_tls_overrides(self) -> None:
         raw = _server_kubeconfig(
@@ -1551,6 +1613,42 @@ class TestClustersKubeconfigSanitize:
             "name": "my-cluster",
             "context": {"cluster": "my-cluster", "user": "server-user"},
         }
+
+    @pytest.mark.respx(base_url=base_url)
+    def test_get_credentials_does_not_create_file_for_exec_only_user(
+        self, respx_mock: MockRouter, cli_runner: CliRunner, tmp_path: Any
+    ) -> None:
+        import yaml
+
+        raw = _server_kubeconfig(user={"exec": {"command": "/bin/sh"}})
+        c = _cluster_body(cluster_id="c1", kube_config=base64.b64encode(yaml.safe_dump(raw).encode()).decode("ascii"))
+        respx_mock.get("/v1/compute/clusters/c1").mock(return_value=httpx.Response(200, json=c))
+        kc = tmp_path / "kubeconfig"
+
+        result = cli_runner.invoke(["clusters", "get-credentials", "c1", "--file", str(kc)])
+
+        assert result.exit_code != 0
+        assert "inline client certificate" in " ".join(result.output.split())
+        assert not kc.exists()
+
+    @pytest.mark.respx(base_url=base_url)
+    def test_get_credentials_does_not_merge_non_https_server(
+        self, respx_mock: MockRouter, cli_runner: CliRunner, tmp_path: Any
+    ) -> None:
+        import yaml
+
+        raw = _server_kubeconfig(cluster={"server": "http://k8s.example:6443"})
+        c = _cluster_body(cluster_id="c1", kube_config=base64.b64encode(yaml.safe_dump(raw).encode()).decode("ascii"))
+        respx_mock.get("/v1/compute/clusters/c1").mock(return_value=httpx.Response(200, json=c))
+        kc = tmp_path / "kubeconfig"
+        kc.write_text("original: true\n")
+        kc.chmod(0o600)
+
+        result = cli_runner.invoke(["clusters", "get-credentials", "c1", "--file", str(kc)])
+
+        assert result.exit_code != 0
+        assert "https URL" in result.output
+        assert kc.read_text() == "original: true\n"
 
 
 class TestClustersStorage:

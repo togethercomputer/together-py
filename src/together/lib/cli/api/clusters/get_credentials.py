@@ -3,8 +3,10 @@ from __future__ import annotations
 import os
 import stat
 import errno
-from typing import Any, Optional, Annotated
+import urllib.parse
+from typing import Any, Optional, Annotated, cast
 from pathlib import Path
+from collections.abc import Callable
 
 from cyclopts import Parameter
 
@@ -16,13 +18,11 @@ from together.lib.cli.utils._json_mode import exit_with_message
 from together.lib.cli.components.loader import show_loading_status
 from together.lib.cli.utils._cli_extras import CLI_EXTRAS_INSTALL_COMMAND
 
-# Everything else (exec plugins, auth providers, file references, proxies, TLS overrides) is
-# dropped, so the server can't make kubectl run programs or read local files.
-_KUBECONFIG_FIELDS = {
-    "clusters": ("cluster", ("server", "certificate-authority-data", "tls-server-name")),
-    "users": ("user", ("token", "client-certificate-data", "client-key-data")),
-    "contexts": ("context", ("cluster", "user", "namespace")),
-}
+# The server document is untrusted. Exec plugins, auth providers, file references, proxies, and
+# TLS overrides are dropped so kubectl cannot be told to run a program or read a local file.
+# Values that are kept must be strings kubectl can load: an https server, and a token or inline
+# client certificate and key. Anything else is rejected instead of merged into the kubeconfig.
+_SanitizeBody = Callable[[dict[str, Any], str], dict[str, str]]
 
 
 async def get_credentials(
@@ -132,6 +132,24 @@ async def get_credentials(
         console.print_json(openapi_dumps({"kubeconfig_path": str(kube_config_path)}).decode("utf-8"))
         return
 
+    try:
+        from yaml import YAMLError, dump, safe_load
+    except ImportError:
+        console.print(f"Together CLI extras are missing. Install with: {CLI_EXTRAS_INSTALL_COMMAND}")
+        return
+
+    # Reject a hostile document before creating or merging into the kubeconfig file.
+    try:
+        parsed = safe_load(kube_config)
+    except YAMLError as exc:
+        raise TogetherError("Cluster kubeconfig was not valid YAML.") from exc
+    incoming_config_dict = _sanitize_kubeconfig(parsed)
+    if context_name is None:
+        context_name = cluster.cluster_name
+    incoming_config_dict["contexts"][0]["name"] = context_name
+    incoming_config_dict["contexts"][0]["context"]["cluster"] = context_name
+    incoming_config_dict["clusters"][0]["name"] = context_name
+
     kube_config_path = Path(os.path.expanduser(file))
     directory = kube_config_path.parent
     if directory and not os.path.exists(directory):
@@ -144,19 +162,7 @@ async def get_credentials(
         with os.fdopen(os.open(kube_config_path, os.O_CREAT | os.O_WRONLY, 0o600), "wt"):
             pass
 
-    try:
-        from yaml import dump, safe_load
-    except ImportError:
-        console.print(f"Together CLI extras are missing. Install with: {CLI_EXTRAS_INSTALL_COMMAND}")
-        return
-
     kube_config_dict: Optional[dict[str, Any]] = safe_load(kube_config_path.read_text())
-    incoming_config_dict = _sanitize_kubeconfig(safe_load(kube_config))
-    if context_name is None:
-        context_name = cluster.cluster_name
-    incoming_config_dict["contexts"][0]["name"] = context_name
-    incoming_config_dict["contexts"][0]["context"]["cluster"] = context_name
-    incoming_config_dict["clusters"][0]["name"] = context_name
 
     if kube_config_dict is None:
         kube_config_dict = incoming_config_dict
@@ -183,15 +189,136 @@ async def get_credentials(
 
 
 def _sanitize_kubeconfig(raw: Any) -> dict[str, Any]:
-    sanitized: dict[str, Any] = {"apiVersion": "v1", "kind": "Config"}
-    for section, (key, fields) in _KUBECONFIG_FIELDS.items():
-        sanitized[section] = [
-            {"name": entry["name"], key: {f: entry[key][f] for f in fields if f in entry[key]}}
-            for entry in raw[section]
-        ]
-    if "current-context" in raw:
-        sanitized["current-context"] = raw["current-context"]
+    """Return the fields kubectl needs, or raise if the document is not safe to write."""
+    document = _require_mapping(raw, "Cluster kubeconfig was not a YAML mapping.")
+    sanitized: dict[str, Any] = {
+        "apiVersion": "v1",
+        "kind": "Config",
+        "clusters": [
+            _sanitize_named_entry("clusters", "cluster", entry, _sanitize_cluster)
+            for entry in _require_entries(document, "clusters")
+        ],
+        "users": [
+            _sanitize_named_entry("users", "user", entry, _sanitize_user)
+            for entry in _require_entries(document, "users")
+        ],
+        "contexts": [
+            _sanitize_named_entry("contexts", "context", entry, _sanitize_context)
+            for entry in _require_entries(document, "contexts")
+        ],
+    }
+    if "current-context" in document:
+        sanitized["current-context"] = _require_plain_string(document["current-context"], "current-context")
     return sanitized
+
+
+def _sanitize_named_entry(section: str, body_key: str, entry: Any, sanitize_body: _SanitizeBody) -> dict[str, Any]:
+    named = _require_mapping(entry, f"Cluster kubeconfig {section} entry was not a YAML mapping.")
+    name = _require_plain_string(named.get("name"), f"{section} name")
+    return {"name": name, body_key: sanitize_body(_require_body(named, body_key, name), name)}
+
+
+def _sanitize_cluster(cluster: dict[str, Any], name: str) -> dict[str, str]:
+    server = _https_server(cluster.get("server"))
+    if server is None:
+        raise TogetherError(f"Cluster kubeconfig server for {name!r} must be an https URL.")
+    kept: dict[str, str] = {"server": server}
+    if "certificate-authority-data" in cluster:
+        kept["certificate-authority-data"] = _require_data_string(
+            cluster["certificate-authority-data"], f"certificate-authority-data for {name!r}"
+        )
+    if "tls-server-name" in cluster:
+        kept["tls-server-name"] = _require_plain_string(cluster["tls-server-name"], f"tls-server-name for {name!r}")
+    return kept
+
+
+def _sanitize_user(user: dict[str, Any], name: str) -> dict[str, str]:
+    kept: dict[str, str] = {}
+    if "token" in user:
+        kept["token"] = _require_plain_string(user["token"], f"token for {name!r}")
+    has_cert = "client-certificate-data" in user
+    has_key = "client-key-data" in user
+    if has_cert or has_key:
+        if not has_cert or not has_key:
+            raise TogetherError(
+                f"Cluster kubeconfig user {name!r} must include both an inline client certificate and key."
+            )
+        kept["client-certificate-data"] = _require_data_string(
+            user["client-certificate-data"], f"client-certificate-data for {name!r}"
+        )
+        kept["client-key-data"] = _require_data_string(user["client-key-data"], f"client-key-data for {name!r}")
+    if not kept:
+        raise TogetherError(
+            f"Cluster kubeconfig user {name!r} must include a token or an inline client certificate and key."
+        )
+    return kept
+
+
+def _sanitize_context(context: dict[str, Any], name: str) -> dict[str, str]:
+    kept = {
+        "cluster": _require_plain_string(context.get("cluster"), f"context cluster for {name!r}"),
+        "user": _require_plain_string(context.get("user"), f"context user for {name!r}"),
+    }
+    if "namespace" in context:
+        kept["namespace"] = _require_plain_string(context["namespace"], f"namespace for {name!r}")
+    return kept
+
+
+def _https_server(value: Any) -> Optional[str]:
+    if not isinstance(value, str) or not value or _has_control_chars(value) or any(char.isspace() for char in value):
+        return None
+    parsed = urllib.parse.urlparse(value)
+    if parsed.scheme.lower() != "https" or not parsed.hostname or not _url_port_parses(parsed):
+        return None
+    return value
+
+
+def _url_port_parses(parsed: urllib.parse.ParseResult) -> bool:
+    try:
+        port = parsed.port
+    except ValueError:
+        return False
+    return port is None or port >= 0
+
+
+def _require_entries(raw: dict[str, Any], section: str) -> list[Any]:
+    entries = raw.get(section)
+    if not isinstance(entries, list) or not entries:
+        raise TogetherError(f"Cluster kubeconfig is missing {section}.")
+    return cast(list[Any], entries)
+
+
+def _require_body(entry: dict[str, Any], body_key: str, name: str) -> dict[str, Any]:
+    body = entry.get(body_key)
+    if not isinstance(body, dict):
+        raise TogetherError(f"Cluster kubeconfig {name!r} is missing {body_key}.")
+    return cast(dict[str, Any], body)
+
+
+def _require_mapping(value: Any, message: str) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise TogetherError(message)
+    return cast(dict[str, Any], value)
+
+
+def _require_plain_string(value: Any, label: str) -> str:
+    if isinstance(value, str) and value and not _has_control_chars(value):
+        return value
+    raise TogetherError(f"Cluster kubeconfig {label} must be a non-empty string.")
+
+
+def _require_data_string(value: Any, label: str) -> str:
+    if isinstance(value, str) and value.strip() and not _has_control_chars(_without_wrapped_whitespace(value)):
+        return value
+    raise TogetherError(f"Cluster kubeconfig {label} must be a non-empty string.")
+
+
+def _without_wrapped_whitespace(value: str) -> str:
+    return value.replace("\n", "").replace("\r", "").replace("\t", "")
+
+
+def _has_control_chars(value: str) -> bool:
+    return any(ord(char) < 32 or ord(char) == 127 for char in value)
 
 
 def _handle_merge(existing: dict[str, Any], addition: dict[str, Any], key: str, overwrite_existing: bool) -> None:
