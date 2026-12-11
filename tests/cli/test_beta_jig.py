@@ -1162,3 +1162,93 @@ class TestBetaJigS3Volumes:
         )
         with pytest.raises(_jig_mod.JigError, match=expected_error):
             _jig_mod.Jig.validate_volumes(cast(Any, jig))
+
+
+class TestJoinEndpoint:
+    def test_deploy_config_parses_endpoint(self) -> None:
+        assert _jig_mod.DeployConfig.from_dict({"endpoint": "fern"}).endpoint == "fern"
+        assert _jig_mod.DeployConfig.from_dict({}).endpoint is None
+
+    def _jig(self, endpoints: Any, deploy: Any) -> Any:
+        return SimpleNamespace(
+            name=_DEPLOY_NAME,
+            config=SimpleNamespace(deploy=deploy),
+            together=SimpleNamespace(endpoints=endpoints),
+        )
+
+    def test_join_endpoint_creates_member_with_container(self) -> None:
+        creates: list[dict[str, Any]] = []
+        existing = SimpleNamespace(id="ep_1", name="my-project/fern", deployments=[])
+
+        class _Deployments:
+            def create(self, endpoint_id: str, **kwargs: Any) -> SimpleNamespace:
+                creates.append({"endpoint_id": endpoint_id, **kwargs})
+                return SimpleNamespace(id="dep_new")
+
+        def _retrieve(_id: str) -> SimpleNamespace:
+            return existing
+
+        def _create(name: str) -> SimpleNamespace:
+            raise AssertionError(f"must not create the existing endpoint {name}")
+
+        endpoints = SimpleNamespace(
+            list=lambda: [existing], retrieve=_retrieve, create=_create, deployments=_Deployments()
+        )
+        jig = self._jig(endpoints, _jig_mod.DeployConfig(min_replicas=2, max_replicas=5, endpoint="fern"))
+        _jig_mod.Jig.join_endpoint(jig, "fern")
+
+        assert creates == [
+            {
+                "endpoint_id": "ep_1",
+                "name": _DEPLOY_NAME,
+                "autoscaling": {"min_replicas": 2, "max_replicas": 5},
+                "extra_body": {"container": _DEPLOY_NAME},
+            }
+        ]
+
+    def test_join_endpoint_is_idempotent(self) -> None:
+        member = SimpleNamespace(name=f"my-project/fern/{_DEPLOY_NAME}")
+        existing = SimpleNamespace(id="ep_1", name="my-project/fern", deployments=[member])
+
+        class _Deployments:
+            def create(self, *_: Any, **__: Any) -> None:
+                raise AssertionError("an existing member is not recreated")
+
+        def _retrieve(_id: str) -> SimpleNamespace:
+            return existing
+
+        endpoints = SimpleNamespace(list=lambda: [existing], retrieve=_retrieve, deployments=_Deployments())
+        jig = self._jig(endpoints, _jig_mod.DeployConfig(endpoint="ep_1"))
+        _jig_mod.Jig.join_endpoint(jig, "ep_1")
+
+    def test_deploy_joins_the_configured_endpoint(self, capsys: pytest.CaptureFixture[str]) -> None:
+        joined: list[str] = []
+
+        def _noop_track(_response: Any) -> None:
+            return None
+
+        def _join(endpoint: str) -> None:
+            joined.append(endpoint)
+
+        class _Api:
+            def update(self, _id: str, **_kwargs: Any) -> SimpleNamespace:
+                return SimpleNamespace(status="Updating", environment_variables=[])
+
+        jig = SimpleNamespace(
+            api=_Api(),
+            config=SimpleNamespace(
+                deploy=_jig_mod.DeployConfig(endpoint="fern"), experimental=_jig_mod.ExperimentalConfig()
+            ),
+            name=_DEPLOY_NAME,
+            registry=lambda: "registry.together.ai/test/",
+            state=SimpleNamespace(secrets={}),
+            sync_secrets_from_deployment=lambda: None,
+            validate_model_mounts=lambda: None,
+            validate_volumes=lambda: None,
+            track=_noop_track,
+            join_endpoint=_join,
+            together=SimpleNamespace(api_key="test-key", base_url=httpx.URL(base_url)),
+        )
+        _jig_mod.Jig.deploy(cast(Any, jig), existing_image="example.com/acme/app:tag")
+        assert joined == ["fern"]
+        assert f'Requests reach the engine with model "{_DEPLOY_NAME}"; serve that name.' in capsys.readouterr().out

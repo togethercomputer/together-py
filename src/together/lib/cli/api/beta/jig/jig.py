@@ -232,6 +232,9 @@ class DeployConfig:
     image: Optional[str] = None
     placement_group: Optional[str] = None
     regions: Optional[list[str]] = None
+    # A dedicated endpoint (name or ep_... id) this deployment joins as a member after each deploy; the
+    # endpoint carries the traffic split and rollouts, the deployment keeps its image and scaling.
+    endpoint: Optional[str] = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> DeployConfig:
@@ -1068,11 +1071,48 @@ class Jig:
 
         _warn_expiring_secrets(response)
 
+        if self.config.deploy.endpoint:
+            self.join_endpoint(self.config.deploy.endpoint)
+            # The endpoint's proxy names the deployment, not the endpoint, in the request body.
+            console.print(f'Requests reach the engine with model "{self.name}"; serve that name.')
+
         if detach or no_track:
             console.print_json(openapi_dumps(response).decode("utf-8"))
             return
 
         self.track(response)
+
+    def join_endpoint(self, endpoint: str) -> None:
+        """Make this deployment a member of a dedicated endpoint, once.
+
+        The endpoint API reads the deployment from the deployment API by name, so this runs after the
+        deployment exists. A member that already exists for this deployment is left as it is: a new
+        build is a new deployment, not a new member.
+        """
+        endpoints = self.together.endpoints
+        if endpoint.startswith("ep_"):
+            ep = endpoints.retrieve(endpoint)
+        else:
+            found = next((e for e in endpoints.list() if e.name == endpoint or e.name.endswith("/" + endpoint)), None)
+            if found is None:
+                found = endpoints.create(name=endpoint)
+                console.print(f"\N{CHECK MARK} Created endpoint {found.name}")
+            ep = found
+        for member in ep.deployments or []:
+            if member.name.endswith("/" + self.name):
+                console.print(f"Already a member of endpoint {ep.name} as {member.name}")
+                return
+        endpoints.deployments.create(
+            ep.id,
+            name=self.name,
+            autoscaling={
+                "min_replicas": self.config.deploy.min_replicas,
+                "max_replicas": self.config.deploy.max_replicas,
+            },
+            # The generated SDK does not know the field; it travels in the body as is.
+            extra_body={"container": self.name},
+        )
+        console.print(f"\N{CHECK MARK} Joined endpoint {ep.name} as {self.name}")
 
     def track(self, d: Deployment) -> None:
         """Poll deployment until first replica ready, failure, or timeout"""
