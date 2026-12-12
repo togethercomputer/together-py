@@ -927,6 +927,7 @@ class TestBetaModelsDownload:
                 "Hugging Face model download requires a project-qualified model name",
             ),
             ("download response missing file path", "Model download response is missing a file path"),
+            ("unsafe path from server: ../x is outside /d", "Model download response contains an unsafe path"),
             ("insufficient disk space: need 10 GB, have 1 GB", "Insufficient disk space for model download"),
             ("could not resolve latest revision", "Could not resolve latest model revision"),
             ("download after retries: private response", "Model download failed after retries"),
@@ -993,6 +994,113 @@ class TestBetaModelsDownload:
         assert payload["revisionId"] == "rev-1"
         assert payload["files"] == 1
         assert (dest / "weights.bin").read_bytes() == content
+
+    @staticmethod
+    def _mock_download(respx_mock: MockRouter, path: str, content: bytes, revision: str = "rev-1") -> None:
+        respx_mock.post("/v2/projects/proj/models/download").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "revisionId": revision,
+                    "files": [
+                        {
+                            "path": path,
+                            "hash": hashlib.md5(content).hexdigest(),
+                            "sizeBytes": len(content),
+                            "parts": [
+                                {
+                                    "partNumber": 1,
+                                    "sizeBytes": len(content),
+                                    "url": "https://storage.example/download/part-1",
+                                    "headers": {},
+                                }
+                            ],
+                        }
+                    ],
+                },
+            )
+        )
+        respx_mock.get("https://storage.example/download/part-1").mock(
+            return_value=httpx.Response(200, content=content)
+        )
+
+    @pytest.mark.respx(base_url=base_url)
+    def test_download_writes_nested_relative_path(
+        self, respx_mock: MockRouter, cli_runner: CliRunner, tmp_path: Path
+    ) -> None:
+        dest = tmp_path / "out"
+        self._mock_download(respx_mock, "sub/dir/weights.bin", b"nested")
+
+        result = cli_runner.invoke(
+            ["models", "download", "ml_1", str(dest), "--project", "proj", "--revision", "rev-1", "--json"]
+        )
+
+        assert result.exit_code == 0, result.output
+        assert (dest / "sub/dir/weights.bin").read_bytes() == b"nested"
+
+    @pytest.mark.parametrize("path", ["../escaped.bin", "/tmp/escaped.bin"])
+    @pytest.mark.respx(base_url=base_url, assert_all_called=False)
+    def test_download_rejects_server_path_outside_destination(
+        self, path: str, respx_mock: MockRouter, cli_runner: CliRunner, tmp_path: Path
+    ) -> None:
+        dest = tmp_path / "out"
+        dest.mkdir()
+        self._mock_download(respx_mock, path, b"evil")
+
+        result = cli_runner.invoke(
+            ["models", "download", "ml_1", str(dest), "--project", "proj", "--revision", "rev-1", "--json"]
+        )
+
+        assert result.exit_code != 0
+        assert "unsafe path from server" in result.output
+        assert not (tmp_path / "escaped.bin").exists()
+        assert not any(dest.rglob("*"))
+
+    @pytest.mark.respx(base_url=base_url, assert_all_called=False)
+    def test_download_rejects_path_through_symlink_out_of_destination(
+        self, respx_mock: MockRouter, cli_runner: CliRunner, tmp_path: Path
+    ) -> None:
+        dest = tmp_path / "out"
+        dest.mkdir()
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (dest / "link").symlink_to(outside)
+        self._mock_download(respx_mock, "link/weights.bin", b"evil")
+
+        result = cli_runner.invoke(
+            ["models", "download", "ml_1", str(dest), "--project", "proj", "--revision", "rev-1", "--json"]
+        )
+
+        assert result.exit_code != 0
+        assert "unsafe path from server" in result.output
+        assert not any(outside.iterdir())
+
+    @pytest.mark.respx(base_url=base_url, assert_all_called=False)
+    def test_download_hf_rejects_server_revision_traversal(
+        self, respx_mock: MockRouter, cli_runner: CliRunner, tmp_path: Path
+    ) -> None:
+        dest = tmp_path / "out"
+        self._mock_download(respx_mock, "weights.bin", b"evil", revision="../../../escaped")
+
+        result = cli_runner.invoke(
+            [
+                "models",
+                "download",
+                "proj/model",
+                str(dest),
+                "--project",
+                "proj",
+                "--revision",
+                "rev-1",
+                "--format",
+                "hf",
+                "--json",
+            ]
+        )
+
+        assert result.exit_code != 0
+        assert "unsafe path from server" in result.output
+        assert not (tmp_path / "escaped").exists()
 
     def test_download_rejects_conflicting_revision(self, cli_runner: CliRunner, tmp_path: Path) -> None:
         result = cli_runner.invoke(

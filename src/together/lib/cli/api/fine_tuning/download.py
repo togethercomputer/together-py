@@ -10,7 +10,7 @@ from together.lib.cli.utils.config import CLIConfigParameter
 from together.types.finetune_response import TrainingTypeFullTrainingType
 from together.lib.cli.utils._json_mode import exit_with_message
 from together.lib.cli.components.loader import show_loading_status
-from together.lib.cli.api.models.download import download as download_model
+from together.lib.cli.api.models.download import download as download_model, check_inside
 
 _FT_JOB_WITH_STEP_REGEX = r"^ft-[\dabcdef-]+:\d+$"
 
@@ -73,6 +73,12 @@ async def download(
     if object_id is None:
         message = "This checkpoint is not in the model registry."
         exit_with_message(f"[red]Error:[/red] {message}", error=message)
+
+    if output_dir is None:
+        try:
+            check_inside(Path.cwd(), Path(object_id))
+        except ValueError as exc:
+            exit_with_message(f"[red]Error:[/red] {exc}", error=str(exc))
 
     await download_model(
         model_id=object_id, local_path=output_dir or Path(object_id), revision=revision_id, config=config

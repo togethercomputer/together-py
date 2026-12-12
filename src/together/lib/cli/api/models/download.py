@@ -64,6 +64,8 @@ def _download_failure_diagnostic(exc: ValueError) -> str:
         return "Hugging Face model download requires a project-qualified model name"
     if message == "download response missing file path":
         return "Model download response is missing a file path"
+    if message.startswith("unsafe path from server"):
+        return "Model download response contains an unsafe path"
     if message.startswith("insufficient disk space"):
         return "Insufficient disk space for model download"
     if message == "could not resolve latest revision":
@@ -89,6 +91,11 @@ def _as_int(value: Any) -> int:
     if value is None:
         return 0
     return int(value)
+
+
+def check_inside(base: Path, path: Path) -> None:
+    if not path.resolve().is_relative_to(base.resolve()):
+        raise ValueError(f"unsafe path from server: {path} is outside {base}")
 
 
 def _huggingface_snapshot_path(base_path: Path, object_id: str, revision_id: str) -> Path:
@@ -209,6 +216,8 @@ async def _download_file(
     progress: DownloadProgressTracker | None = None,
 ) -> None:
     dest = base_path / file.path
+    # The parent, because files in an existing Hugging Face cache are symlinks into its blob store.
+    check_inside(base_path, dest.parent)
     if await _should_skip(file, dest):
         if progress is not None:
             await progress.bytes_completed(file.size)
@@ -303,6 +312,7 @@ async def _download_model_files(
     dst = local_path
     if hf_format:
         dst = _huggingface_snapshot_path(local_path, object_id, rev)
+        check_inside(local_path, dst)
 
     total_bytes = sum(file.size for file in remote_files)
     _check_disk_space(dst, total_bytes)
