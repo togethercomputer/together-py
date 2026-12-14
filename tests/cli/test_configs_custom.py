@@ -131,9 +131,7 @@ def _bad_request(message: str) -> BadRequestError:
 
 
 @pytest.mark.asyncio
-async def test_create_from_file_posts_the_body_with_the_model(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
-) -> None:
+async def test_create_from_file_posts_the_body_with_the_model(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
     monkeypatch.setattr(
         custom,
         "resolve_model_reference",
@@ -206,7 +204,7 @@ async def test_edit_patches_the_config_with_the_edited_spec(monkeypatch: pytest.
     body = config.client.patch.call_args.kwargs["body"]
     assert body["customEngine"]["worker"]["env"] == {"LOG_LEVEL": "info"}
     assert body["id"] == "cr_1"
-    assert body["model"] == "projects/proj/models/ml_1"
+    assert body["referenceModel"] == "projects/proj/models/ml_1"
 
 
 @pytest.mark.asyncio
