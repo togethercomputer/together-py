@@ -17,15 +17,28 @@ IMAGE = f"registry.together.ai/proj/engine@{DIGEST}"
 
 SPEC = f"""
 description: my engine
-maxRunningRequests: 32
-instanceTypeId: it_h100
-image: {IMAGE}
-command: [/serve]
-args: --port 8990 --flag "two words"
-env:
-  LOG_LEVEL: debug
-memory: 64Gi
+custom_engine:
+  mode: worker_direct
+  worker:
+    instance_type_id: it_h100
+    image: {IMAGE}
+    command: [/serve]
+    args: --port 8990 --flag "two words"
+    env:
+      LOG_LEVEL: debug
+    memory: 64Gi
+    max_running_requests: 32
 """
+
+WORKER: Dict[str, Any] = {
+    "instanceTypeId": "it_h100",
+    "image": {"registry": "registry.together.ai", "repository": "proj/engine", "digest": DIGEST},
+    "command": ["/serve"],
+    "args": ["--port", "8990", "--flag", "two words"],
+    "env": {"LOG_LEVEL": "debug"},
+    "memory": "64Gi",
+    "maxRunningRequests": 32,
+}
 
 
 def _api_config() -> Dict[str, Any]:
@@ -33,58 +46,35 @@ def _api_config() -> Dict[str, Any]:
         "id": "cr_1",
         "projectId": "proj",
         "referenceModelId": "ml_1",
-        "engineType": "ENGINE_TYPE_CUSTOM",
+        "referenceModel": "projects/proj/models/ml_1",
         "description": "my engine",
-        "maxRunningRequests": 32,
-        "components": {
-            "items": [
-                {
-                    "name": "worker",
-                    "type": "COMPONENT_TYPE_WORKER",
-                    "instanceTypeId": "it_h100",
-                    "container": {
-                        "image": {"registry": "registry.together.ai", "repository": "proj/engine", "digest": DIGEST},
-                        "command": ["/serve"],
-                        "args": ["--port", "8990", "--flag", "two words"],
-                        "env": {"LOG_LEVEL": "debug"},
-                        "resources": {"requests": {"memory": "64Gi"}, "limits": {"memory": "64Gi"}},
-                    },
-                }
-            ]
-        },
+        "customEngine": {"mode": "PUBLIC_CUSTOM_ENGINE_MODE_WORKER_DIRECT", "worker": dict(WORKER)},
     }
 
 
 def test_parse_spec_builds_the_api_body() -> None:
-    body = custom.parse_spec(SPEC)
-    assert body == {
-        "engineType": "ENGINE_TYPE_CUSTOM",
+    assert custom.parse_spec(SPEC) == {
         "description": "my engine",
-        "maxRunningRequests": 32,
-        "components": {
-            "items": [
-                {
-                    "instanceTypeId": "it_h100",
-                    "container": {
-                        "image": {"registry": "registry.together.ai", "repository": "proj/engine", "digest": DIGEST},
-                        "command": ["/serve"],
-                        "args": ["--port", "8990", "--flag", "two words"],
-                        "env": {"LOG_LEVEL": "debug"},
-                        "resources": {"requests": {"memory": "64Gi"}, "limits": {"memory": "64Gi"}},
-                    },
-                }
-            ]
-        },
+        "customEngine": {"mode": "PUBLIC_CUSTOM_ENGINE_MODE_WORKER_DIRECT", "worker": WORKER},
     }
+
+
+def _worker(lines: str) -> str:
+    return "custom_engine:\n  mode: worker_direct\n  worker:\n" + "".join(
+        "    " + line + "\n" for line in lines.splitlines()
+    )
 
 
 @pytest.mark.parametrize(
     "text, message",
     [
-        ("image: registry.together.ai/proj/engine:latest\n", "image: expected"),
-        (f"image: {IMAGE}\nreplicas: 2\n", "unknown field(s): replicas"),
-        (f"image: {IMAGE}\nenv: [A]\n", "env: expected"),
-        (f"image: {IMAGE}\nmaxRunningRequests: lots\n", "maxRunningRequests"),
+        (_worker("image: registry.together.ai/proj/engine:latest"), "custom_engine.worker.image: expected"),
+        (_worker(f"image: {IMAGE}\nreplicas: 2"), "custom_engine.worker: unknown field(s): replicas"),
+        (_worker(f"image: {IMAGE}\nenv: [A]"), "env: expected"),
+        (_worker(f"image: {IMAGE}\nmax_running_requests: lots"), "max_running_requests"),
+        (f"custom_engine:\n  mode: sideways\n  worker:\n    image: {IMAGE}\n", "custom_engine.mode: expected"),
+        (f"custom_engine:\n  worker:\n    image: {IMAGE}\n", "custom_engine.mode: expected"),
+        ("components: []\n", "unknown field(s): components"),
         ("- a\n", "expected `field: value`"),
         ("image: [\n", "not valid YAML"),
     ],
@@ -99,6 +89,13 @@ def test_spec_round_trips_through_the_api_shape() -> None:
     text = custom.render_spec(["header"], spec)
     assert text.startswith("# header\n")
     assert custom.parse_spec(text) == custom.parse_spec(SPEC)
+
+
+def test_template_parses_once_the_image_is_filled_in() -> None:
+    text = custom.render_spec([], custom.template_spec("proj")).replace(
+        "registry.together.ai/proj/<name>@sha256:<digest>", IMAGE
+    )
+    assert custom.parse_spec(text)["customEngine"]["mode"] == "PUBLIC_CUSTOM_ENGINE_MODE_WORKER_DIRECT"
 
 
 def test_with_error_replaces_an_earlier_error() -> None:
@@ -148,8 +145,9 @@ async def test_create_from_file_posts_the_body_with_the_reference_model(
     url = config.client.post.call_args.args[0]
     body = config.client.post.call_args.kwargs["body"]
     assert url == "/v2/projects/proj/configs"
-    assert body["referenceModelId"] == "ml_1"
-    assert body["engineType"] == "ENGINE_TYPE_CUSTOM"
+    assert body["referenceModel"] == "projects/proj/models/ml_1"
+    assert "referenceModelId" not in body
+    assert body["customEngine"]["worker"]["image"]["digest"] == DIGEST
 
 
 @pytest.mark.asyncio
@@ -202,14 +200,15 @@ async def test_edit_patches_the_config_with_the_edited_spec(monkeypatch: pytest.
 
     assert config.client.patch.call_args.args[0] == "/v2/projects/proj/configs/cr_1"
     body = config.client.patch.call_args.kwargs["body"]
-    assert body["components"]["items"][0]["container"]["env"] == {"LOG_LEVEL": "info"}
-    assert "referenceModelId" not in body
+    assert body["customEngine"]["worker"]["env"] == {"LOG_LEVEL": "info"}
+    assert body["id"] == "cr_1"
+    assert body["referenceModel"] == "projects/proj/models/ml_1"
 
 
 @pytest.mark.asyncio
 async def test_edit_refuses_a_config_that_isnt_custom() -> None:
     config = _config()
-    config.client.get = AsyncMock(return_value={"id": "cr_1", "engineType": "ENGINE_TYPE_SGLANG"})
+    config.client.get = AsyncMock(return_value={"id": "cr_1", "description": "sglang"})
     config.client.patch = AsyncMock()
 
     with pytest.raises(Exception, match="doesn't run a custom engine"):
@@ -219,7 +218,8 @@ async def test_edit_refuses_a_config_that_isnt_custom() -> None:
 
 def test_config_detail_shows_custom_engine_fields() -> None:
     lines = _utils._custom_engine_fields(Config.construct(**_api_config()))  # pyright: ignore[reportPrivateUsage]
-    assert ("Engine", "Custom") in lines
+    assert ("Engine", "Custom (worker_direct)") in lines
+    assert ("Max requests", "32") in lines
     assert ("Image", IMAGE) in lines
     assert ("Command", "/serve --port 8990 --flag 'two words'") in lines
     assert ("Env", "LOG_LEVEL=debug") in lines

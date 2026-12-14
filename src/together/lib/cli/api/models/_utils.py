@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import shlex
-from typing import Literal, cast
+from typing import Any, Literal, cast
 
 from rich.rule import Rule
 from rich.table import Table
@@ -209,26 +209,28 @@ def _custom_engine_fields(model_config: Config) -> list[tuple[str, str]]:
     """Detail lines for a custom-engine config; its fields aren't in the SDK
     types yet, so they're read from the raw response."""
     raw = model_config.to_dict()
-    if raw.get("engineType") != "ENGINE_TYPE_CUSTOM":
+    if not raw.get("customEngine"):
         return []
     from together.lib.cli.api.models.configs.custom import spec_from_config
 
     spec = spec_from_config(raw)
-    out: list[tuple[str, str]] = [("Engine", "Custom")]
+    engine: dict[str, Any] = spec["custom_engine"]
+    worker: dict[str, Any] = engine["worker"]
+    out: list[tuple[str, str]] = [("Engine", f"Custom ({engine['mode']})")]
     if spec["description"]:
         out.append(("Description", str(spec["description"])))
-    if spec["maxRunningRequests"] is not None:
-        out.append(("Max requests", str(spec["maxRunningRequests"])))
-    out.append(("Instance type", str(spec["instanceTypeId"])))
-    out.append(("Image", str(spec["image"])))
-    words: list[str] = [*spec["command"], *spec["args"]]
+    if worker.get("max_running_requests") is not None:
+        out.append(("Max requests", str(worker["max_running_requests"])))
+    out.append(("Instance type", str(worker["instance_type_id"])))
+    out.append(("Image", str(worker["image"])))
+    words: list[str] = [*worker["command"], *worker["args"]]
     if words:
         out.append(("Command", shlex.join(words)))
-    env: dict[str, str] = spec["env"]
+    env: dict[str, str] = worker["env"]
     for name, value in sorted(env.items()):
         out.append(("Env", f"{name}={value}"))
-    if spec.get("memory"):
-        out.append(("Memory", str(spec["memory"])))
+    if worker.get("memory"):
+        out.append(("Memory", str(worker["memory"])))
     return out
 
 

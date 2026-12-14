@@ -12,7 +12,7 @@ import shlex
 import asyncio
 import tempfile
 import subprocess
-from typing import Any, Dict, List, Optional, cast
+from typing import Any, Dict, List, Tuple, Optional, cast
 from typing_extensions import Annotated
 
 from cyclopts import Parameter, CycloptsError
@@ -24,11 +24,14 @@ from together.lib.cli.utils._console import console
 from together.lib.cli.components.loader import show_loading_status
 from together.lib.cli.api.endpoints._utils._resolve_model import resolve_model_reference
 
-ENGINE_TYPE_CUSTOM = "ENGINE_TYPE_CUSTOM"
 DEFAULT_REGISTRY = "registry.together.ai"
+MODE_PREFIX = "PUBLIC_CUSTOM_ENGINE_MODE_"
+MODES = ("worker_direct", "worker_behind_gateway")
 
 _IMAGE_RE = re.compile(r"^(?P<registry>[^/@]+)/(?P<repository>[^@]+)@(?P<digest>sha256:[0-9a-f]{64})$")
-_FIELDS = ("description", "maxRunningRequests", "instanceTypeId", "image", "command", "args", "env", "memory")
+_FIELDS = ("description", "custom_engine")
+_ENGINE_FIELDS = ("mode", "worker")
+_WORKER_FIELDS = ("instance_type_id", "image", "command", "args", "env", "memory", "max_running_requests")
 
 
 class SpecError(ValueError):
@@ -61,103 +64,120 @@ def _strings(value: object, field: str) -> List[str]:
     raise SpecError(f"{field}: expected a list of strings or one command line")
 
 
+def _section(value: object, field: str, fields: Tuple[str, ...]) -> Dict[str, Any]:
+    if value is None:
+        value = {}
+    if not isinstance(value, dict):
+        raise SpecError(f"{field}: expected `field: value` lines" if field else "expected `field: value` lines")
+    section = cast(Dict[str, Any], value)
+    unknown = sorted(set(section) - set(fields))
+    if unknown:
+        where = f"{field}: " if field else ""
+        raise SpecError(f"{where}unknown field(s): {', '.join(unknown)}; the fields are {', '.join(fields)}")
+    return section
+
+
 def parse_spec(text: str) -> Dict[str, Any]:
-    """Read the editor's YAML into the API's config body (without the reference model)."""
+    """Read the editor's YAML into the API's description and customEngine fields."""
     yaml = _yaml()
     try:
         doc = yaml.safe_load(text)
     except yaml.YAMLError as e:
         raise SpecError(f"not valid YAML: {e}") from e
-    if doc is None:
-        doc = {}
-    if not isinstance(doc, dict):
-        raise SpecError("expected `field: value` lines")
-    spec = cast(Dict[str, Any], doc)
-    unknown = sorted(set(spec) - set(_FIELDS))
-    if unknown:
-        raise SpecError(f"unknown field(s): {', '.join(unknown)}; the fields are {', '.join(_FIELDS)}")
+    spec = _section(doc, "", _FIELDS)
+    engine = _section(spec.get("custom_engine"), "custom_engine", _ENGINE_FIELDS)
+    worker = _section(engine.get("worker"), "custom_engine.worker", _WORKER_FIELDS)
 
-    image = str(spec.get("image") or "")
+    mode = str(engine.get("mode") or "")
+    if mode not in MODES:
+        raise SpecError(f"custom_engine.mode: expected one of {', '.join(MODES)}")
+    image = str(worker.get("image") or "")
     m = _IMAGE_RE.match(image)
     if not m:
         raise SpecError(
-            "image: expected registry/repository@sha256:<64 hex>, e.g. "
+            "custom_engine.worker.image: expected registry/repository@sha256:<64 hex>, e.g. "
             + f"{DEFAULT_REGISTRY}/<project>/<name>@sha256:..."
         )
-    if spec.get("env") is not None and not isinstance(spec.get("env"), dict):
-        raise SpecError("env: expected `NAME: value` lines")
-    env = _obj(spec.get("env"))
-    mrr = spec.get("maxRunningRequests")
+    if worker.get("env") is not None and not isinstance(worker.get("env"), dict):
+        raise SpecError("custom_engine.worker.env: expected `NAME: value` lines")
+    mrr = worker.get("max_running_requests")
     if mrr is not None and (isinstance(mrr, bool) or not isinstance(mrr, int)):
-        raise SpecError("maxRunningRequests: expected a whole number")
+        raise SpecError("custom_engine.worker.max_running_requests: expected a whole number")
 
-    container: Dict[str, Any] = {
+    out_worker: Dict[str, Any] = {
+        "instanceTypeId": str(worker.get("instance_type_id") or ""),
         "image": m.groupdict(),
-        "command": _strings(spec.get("command"), "command"),
-        "args": _strings(spec.get("args"), "args"),
-        "env": {str(k): "" if v is None else str(v) for k, v in env.items()},
+        "command": _strings(worker.get("command"), "custom_engine.worker.command"),
+        "args": _strings(worker.get("args"), "custom_engine.worker.args"),
+        "env": {str(k): "" if v is None else str(v) for k, v in _obj(worker.get("env")).items()},
     }
-    if memory := spec.get("memory"):
-        container["resources"] = {"requests": {"memory": str(memory)}, "limits": {"memory": str(memory)}}
-    body: Dict[str, Any] = {
-        "engineType": ENGINE_TYPE_CUSTOM,
-        "components": {"items": [{"instanceTypeId": str(spec.get("instanceTypeId") or ""), "container": container}]},
-    }
-    if spec.get("description"):
-        body["description"] = str(spec["description"])
+    if memory := worker.get("memory"):
+        out_worker["memory"] = str(memory)
     if mrr is not None:
-        body["maxRunningRequests"] = mrr
-    return body
+        out_worker["maxRunningRequests"] = mrr
+    return {
+        "description": str(spec.get("description") or ""),
+        "customEngine": {"mode": MODE_PREFIX + mode.upper(), "worker": out_worker},
+    }
 
 
 def spec_from_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
     """The editable fields of a custom-engine config as the API returns it."""
-    comp = _obj((_seq(_obj(cfg.get("components")).get("items")) or [{}])[0])
-    container = _obj(comp.get("container"))
-    image = _obj(container.get("image"))
-    resources = _obj(container.get("resources"))
-    memory = _obj(resources.get("limits")).get("memory") or _obj(resources.get("requests")).get("memory")
-    spec: Dict[str, Any] = {
-        "description": cfg.get("description") or "",
-        "maxRunningRequests": cfg.get("maxRunningRequests"),
-        "instanceTypeId": comp.get("instanceTypeId") or "",
+    engine = _obj(cfg.get("customEngine"))
+    worker = _obj(engine.get("worker"))
+    image = _obj(worker.get("image"))
+    out_worker: Dict[str, Any] = {
+        "instance_type_id": worker.get("instanceTypeId") or "",
         "image": f"{image.get('registry', '')}/{image.get('repository', '')}@{image.get('digest', '')}",
-        "command": [str(w) for w in _seq(container.get("command"))],
-        "args": [str(w) for w in _seq(container.get("args"))],
-        "env": {str(k): str(v) for k, v in _obj(container.get("env")).items()},
+        "command": [str(w) for w in _seq(worker.get("command"))],
+        "args": [str(w) for w in _seq(worker.get("args"))],
+        "env": {str(k): str(v) for k, v in _obj(worker.get("env")).items()},
     }
-    if memory:
-        spec["memory"] = memory
-    return spec
+    if worker.get("memory"):
+        out_worker["memory"] = worker["memory"]
+    if worker.get("maxRunningRequests") is not None:
+        out_worker["max_running_requests"] = worker["maxRunningRequests"]
+    mode = str(engine.get("mode") or "")
+    return {
+        "description": cfg.get("description") or "",
+        "custom_engine": {"mode": mode.removeprefix(MODE_PREFIX).lower(), "worker": out_worker},
+    }
 
 
 def template_spec(project: str) -> Dict[str, Any]:
     return {
         "description": "",
-        "maxRunningRequests": 32,
-        "instanceTypeId": "",
-        "image": f"{DEFAULT_REGISTRY}/{project}/<name>@sha256:<digest>",
-        "command": [],
-        "args": [],
-        "env": {},
+        "custom_engine": {
+            "mode": "worker_direct",
+            "worker": {
+                "instance_type_id": "",
+                "image": f"{DEFAULT_REGISTRY}/{project}/<name>@sha256:<digest>",
+                "command": [],
+                "args": [],
+                "env": {},
+                "max_running_requests": 32,
+            },
+        },
     }
 
 
 def render_spec(header: List[str], spec: Dict[str, Any]) -> str:
     yaml = _yaml()
-    body: str = yaml.safe_dump({k: spec[k] for k in _FIELDS if k in spec}, sort_keys=False, default_flow_style=False)
+    body: str = yaml.safe_dump(spec, sort_keys=False, default_flow_style=False)
     return "\n".join(["# " + h if h else "#" for h in header]) + "\n\n" + body
 
 
 _HELP = [
     "",
-    "Fields:",
-    "  maxRunningRequests  requests the engine serves at once (also TOGETHER_MAX_RUNNING_REQUESTS)",
-    "  instanceTypeId      the hardware to run on (tg endpoints hardware lists them)",
-    "  image               registry/repository@sha256:..., in your project's path in the Together registry",
-    "  command, args       what the container runs; empty command keeps the image's ENTRYPOINT",
-    "  env                 extra environment; TOGETHER_* names are the platform's",
-    "  memory              optional memory request and limit, e.g. 64Gi",
+    "custom_engine:",
+    "  mode                worker_direct (worker_behind_gateway isn't available yet)",
+    "  worker:",
+    "    instance_type_id      the hardware to run on (tg endpoints hardware lists them)",
+    "    image                 registry/repository@sha256:..., in your project's path in the Together registry",
+    "    command, args         what the container runs; empty command keeps the image's ENTRYPOINT",
+    "    env                   extra environment; TOGETHER_* names are the platform's",
+    "    memory                optional memory request and limit, e.g. 64Gi",
+    "    max_running_requests  requests the engine serves at once (also TOGETHER_MAX_RUNNING_REQUESTS)",
     "",
     "The engine serves the OpenAI routes and GET /health on TOGETHER_HTTP_PORT (8990),",
     "with the model's weights at TOGETHER_MODEL_PATH (/data/model).",
@@ -250,11 +270,7 @@ async def create(
     """Create a config that runs your own engine image."""
     project = _project(config)
     reference = await resolve_model_reference(config, model)
-    ref: Dict[str, Any] = (
-        {"referenceModelId": reference.reference_model_id}
-        if reference.reference_model_id
-        else {"referenceModel": reference.reference_model}
-    )
+    ref = {"referenceModel": reference.reference_model or f"projects/{project}/models/{reference.reference_model_id}"}
 
     async def send(body: Dict[str, Any]) -> object:
         return await show_loading_status(
@@ -299,13 +315,13 @@ async def edit(
             config.client.get(f"/v2/projects/{project}/configs/{id}", cast_to=object),
         ),
     )
-    if base.get("engineType") != ENGINE_TYPE_CUSTOM:
+    if not base.get("customEngine"):
         raise CycloptsError(f"{id} doesn't run a custom engine; only custom-engine configs can be edited here.")
 
     async def send(body: Dict[str, Any]) -> object:
         return await show_loading_status(
             "Saving config...",
-            config.client.patch(f"/v2/projects/{project}/configs/{id}", body=body, cast_to=object),
+            config.client.patch(f"/v2/projects/{project}/configs/{id}", body={**base, **body}, cast_to=object),
         )
 
     if file:
