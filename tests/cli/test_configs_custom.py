@@ -20,7 +20,8 @@ description: my engine
 custom_engine:
   mode: worker_direct
   worker:
-    instance_type_id: it_h100
+    gpu_type: h100-80gb
+    gpu_count: 2
     image: {IMAGE}
     command: [/serve]
     args: --port 8990 --flag "two words"
@@ -31,7 +32,8 @@ custom_engine:
 """
 
 WORKER: Dict[str, Any] = {
-    "instanceTypeId": "it_h100",
+    "gpuType": "h100-80gb",
+    "gpuCount": 2,
     "image": {"registry": "registry.together.ai", "repository": "proj/engine", "digest": DIGEST},
     "command": ["/serve"],
     "args": ["--port", "8990", "--flag", "two words"],
@@ -72,6 +74,8 @@ def _worker(lines: str) -> str:
         (_worker(f"image: {IMAGE}\nreplicas: 2"), "custom_engine.worker: unknown field(s): replicas"),
         (_worker(f"image: {IMAGE}\nenv: [A]"), "env: expected"),
         (_worker(f"image: {IMAGE}\nmax_running_requests: lots"), "max_running_requests"),
+        (_worker(f"image: {IMAGE}\ngpu_count: two"), "gpu_count: expected a whole number"),
+        (_worker(f"image: {IMAGE}\ninstance_type_id: it_1"), "unknown field(s): instance_type_id"),
         (f"custom_engine:\n  mode: sideways\n  worker:\n    image: {IMAGE}\n", "custom_engine.mode: expected"),
         (f"custom_engine:\n  worker:\n    image: {IMAGE}\n", "custom_engine.mode: expected"),
         ("components: []\n", "unknown field(s): components"),
@@ -221,6 +225,7 @@ def test_config_detail_shows_custom_engine_fields() -> None:
     assert ("Engine", "Custom (worker_direct)") in lines
     assert ("Max requests", "32") in lines
     assert ("Image", IMAGE) in lines
+    assert ("GPUs", "2x h100-80gb") in lines
     assert ("Command", "/serve --port 8990 --flag 'two words'") in lines
     assert ("Env", "LOG_LEVEL=debug") in lines
     assert ("Memory", "64Gi") in lines

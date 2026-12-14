@@ -221,7 +221,7 @@ def _custom_engine_fields(model_config: Config) -> list[tuple[str, str]]:
         out.append(("Description", str(spec["description"])))
     if worker.get("max_running_requests") is not None:
         out.append(("Max requests", str(worker["max_running_requests"])))
-    out.append(("Instance type", str(worker["instance_type_id"])))
+    out.append(("GPUs", f"{worker['gpu_count']}x {worker['gpu_type']}"))
     out.append(("Image", str(worker["image"])))
     words: list[str] = [*worker["command"], *worker["args"]]
     if words:

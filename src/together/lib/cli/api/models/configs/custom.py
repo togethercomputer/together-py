@@ -31,7 +31,7 @@ MODES = ("worker_direct", "worker_behind_gateway")
 _IMAGE_RE = re.compile(r"^(?P<registry>[^/@]+)/(?P<repository>[^@]+)@(?P<digest>sha256:[0-9a-f]{64})$")
 _FIELDS = ("description", "custom_engine")
 _ENGINE_FIELDS = ("mode", "worker")
-_WORKER_FIELDS = ("instance_type_id", "image", "command", "args", "env", "memory", "max_running_requests")
+_WORKER_FIELDS = ("gpu_type", "gpu_count", "image", "command", "args", "env", "memory", "max_running_requests")
 
 
 class SpecError(ValueError):
@@ -77,6 +77,12 @@ def _section(value: object, field: str, fields: Tuple[str, ...]) -> Dict[str, An
     return section
 
 
+def _whole(value: object, field: str) -> Optional[int]:
+    if value is not None and (isinstance(value, bool) or not isinstance(value, int)):
+        raise SpecError(f"{field}: expected a whole number")
+    return value
+
+
 def parse_spec(text: str) -> Dict[str, Any]:
     """Read the editor's YAML into the API's description and customEngine fields."""
     yaml = _yaml()
@@ -100,12 +106,12 @@ def parse_spec(text: str) -> Dict[str, Any]:
         )
     if worker.get("env") is not None and not isinstance(worker.get("env"), dict):
         raise SpecError("custom_engine.worker.env: expected `NAME: value` lines")
-    mrr = worker.get("max_running_requests")
-    if mrr is not None and (isinstance(mrr, bool) or not isinstance(mrr, int)):
-        raise SpecError("custom_engine.worker.max_running_requests: expected a whole number")
+    mrr = _whole(worker.get("max_running_requests"), "custom_engine.worker.max_running_requests")
+    gpus = _whole(worker.get("gpu_count"), "custom_engine.worker.gpu_count")
 
     out_worker: Dict[str, Any] = {
-        "instanceTypeId": str(worker.get("instance_type_id") or ""),
+        "gpuType": str(worker.get("gpu_type") or ""),
+        "gpuCount": gpus or 0,
         "image": m.groupdict(),
         "command": _strings(worker.get("command"), "custom_engine.worker.command"),
         "args": _strings(worker.get("args"), "custom_engine.worker.args"),
@@ -127,7 +133,8 @@ def spec_from_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
     worker = _obj(engine.get("worker"))
     image = _obj(worker.get("image"))
     out_worker: Dict[str, Any] = {
-        "instance_type_id": worker.get("instanceTypeId") or "",
+        "gpu_type": worker.get("gpuType") or "",
+        "gpu_count": worker.get("gpuCount") or 0,
         "image": f"{image.get('registry', '')}/{image.get('repository', '')}@{image.get('digest', '')}",
         "command": [str(w) for w in _seq(worker.get("command"))],
         "args": [str(w) for w in _seq(worker.get("args"))],
@@ -150,7 +157,8 @@ def template_spec(project: str) -> Dict[str, Any]:
         "custom_engine": {
             "mode": "worker_direct",
             "worker": {
-                "instance_type_id": "",
+                "gpu_type": "h100-80gb",
+                "gpu_count": 1,
                 "image": f"{DEFAULT_REGISTRY}/{project}/<name>@sha256:<digest>",
                 "command": [],
                 "args": [],
@@ -172,7 +180,7 @@ _HELP = [
     "custom_engine:",
     "  mode                worker_direct (worker_behind_gateway isn't available yet)",
     "  worker:",
-    "    instance_type_id      the hardware to run on (tg endpoints hardware lists them)",
+    "    gpu_type, gpu_count   the GPUs each replica runs on, e.g. h100-80gb and 1, 2, 4 or 8",
     "    image                 registry/repository@sha256:..., in your project's path in the Together registry",
     "    command, args         what the container runs; empty command keeps the image's ENTRYPOINT",
     "    env                   extra environment; TOGETHER_* names are the platform's",
