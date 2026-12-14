@@ -25,7 +25,7 @@ from together.lib.cli.components.loader import show_loading_status
 from together.lib.cli.api.endpoints._utils._resolve_model import resolve_model_reference
 
 DEFAULT_REGISTRY = "registry.together.ai"
-MODE_PREFIX = "PUBLIC_CUSTOM_ENGINE_MODE_"
+MODE_PREFIX = "CUSTOM_ENGINE_MODE_"
 MODES = ("worker_direct", "worker_behind_gateway")
 
 _IMAGE_RE = re.compile(r"^(?P<registry>[^/@]+)/(?P<repository>[^@]+)@(?P<digest>sha256:[0-9a-f]{64})$")

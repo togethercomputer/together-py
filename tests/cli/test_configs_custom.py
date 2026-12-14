@@ -50,14 +50,14 @@ def _api_config() -> Dict[str, Any]:
         "referenceModelId": "ml_1",
         "referenceModel": "projects/proj/models/ml_1",
         "description": "my engine",
-        "customEngine": {"mode": "PUBLIC_CUSTOM_ENGINE_MODE_WORKER_DIRECT", "worker": dict(WORKER)},
+        "customEngine": {"mode": "CUSTOM_ENGINE_MODE_WORKER_DIRECT", "worker": dict(WORKER)},
     }
 
 
 def test_parse_spec_builds_the_api_body() -> None:
     assert custom.parse_spec(SPEC) == {
         "description": "my engine",
-        "customEngine": {"mode": "PUBLIC_CUSTOM_ENGINE_MODE_WORKER_DIRECT", "worker": WORKER},
+        "customEngine": {"mode": "CUSTOM_ENGINE_MODE_WORKER_DIRECT", "worker": WORKER},
     }
 
 
@@ -99,7 +99,7 @@ def test_template_parses_once_the_image_is_filled_in() -> None:
     text = custom.render_spec([], custom.template_spec("proj")).replace(
         "registry.together.ai/proj/<name>@sha256:<digest>", IMAGE
     )
-    assert custom.parse_spec(text)["customEngine"]["mode"] == "PUBLIC_CUSTOM_ENGINE_MODE_WORKER_DIRECT"
+    assert custom.parse_spec(text)["customEngine"]["mode"] == "CUSTOM_ENGINE_MODE_WORKER_DIRECT"
 
 
 def test_with_error_replaces_an_earlier_error() -> None:
