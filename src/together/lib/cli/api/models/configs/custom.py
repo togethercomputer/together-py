@@ -278,7 +278,7 @@ async def create(
     """Create a config that runs your own engine image."""
     project = _project(config)
     reference = await resolve_model_reference(config, model)
-    ref = {"referenceModel": reference.reference_model or f"projects/{project}/models/{reference.reference_model_id}"}
+    ref = {"model": reference.reference_model or f"projects/{project}/models/{reference.reference_model_id}"}
 
     async def send(body: Dict[str, Any]) -> object:
         return await show_loading_status(
