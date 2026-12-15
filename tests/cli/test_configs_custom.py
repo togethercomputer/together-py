@@ -12,7 +12,7 @@ from together.types.models.config import Config
 from together.lib.cli.api.models.configs import custom
 
 DIGEST = "sha256:" + "0123456789abcdef" * 4
-IMAGE = f"registry.together.ai/proj/engine@{DIGEST}"
+IMAGE = f"proj/engine@{DIGEST}"
 
 REQUEST = f"""
 model: projects/proj/models/ml_1
@@ -23,7 +23,6 @@ custom_engine:
     gpu_type: h100-80gb
     gpu_count: 2
     image:
-      registry: registry.together.ai
       repository: proj/engine
       digest: {DIGEST}
     args: [--port, "8990"]
@@ -32,7 +31,7 @@ custom_engine:
 WORKER: Dict[str, Any] = {
     "gpuType": "h100-80gb",
     "gpuCount": 2,
-    "image": {"registry": "registry.together.ai", "repository": "proj/engine", "digest": DIGEST},
+    "image": {"repository": "proj/engine", "digest": DIGEST},
     "command": ["/serve"],
     "args": ["--port", "8990", "--flag", "two words"],
     "env": {"LOG_LEVEL": "debug"},
@@ -61,7 +60,7 @@ def test_load_body_is_the_yaml_field_for_field() -> None:
             "worker": {
                 "gpu_type": "h100-80gb",
                 "gpu_count": 2,
-                "image": {"registry": "registry.together.ai", "repository": "proj/engine", "digest": DIGEST},
+                "image": {"repository": "proj/engine", "digest": DIGEST},
                 "args": ["--port", "8990"],
             },
         },

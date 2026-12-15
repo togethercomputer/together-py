@@ -24,8 +24,6 @@ from together.lib.cli.utils.config import CLIConfig, CLIConfigParameter
 from together.lib.cli.utils._console import console
 from together.lib.cli.components.loader import show_loading_status
 
-DEFAULT_REGISTRY = "registry.together.ai"
-
 
 class SpecError(ValueError):
     """The edited YAML can't be read."""
@@ -60,7 +58,7 @@ def template_request(project: str) -> Dict[str, Any]:
             "worker": {
                 "gpu_type": "h100-80gb",
                 "gpu_count": 1,
-                "image": {"registry": DEFAULT_REGISTRY, "repository": f"{project}/<name>", "digest": "sha256:<digest>"},
+                "image": {"repository": f"{project}/<name>", "digest": "sha256:<digest>"},
                 "command": [],
                 "args": [],
                 "env": {},
@@ -80,7 +78,7 @@ _ENGINE_HELP = [
     "  mode                CUSTOM_ENGINE_MODE_WORKER_DIRECT (WORKER_BEHIND_GATEWAY isn't available yet)",
     "  worker:",
     "    gpu_type, gpu_count   the GPUs each replica runs on, e.g. h100-80gb and 1, 2, 4 or 8",
-    "    image                 registry, repository and digest (sha256:...), in your project's path in the Together registry",
+    "    image                 repository and digest (sha256:...), in your project's path in the Together registry",
     "    command, args         what the container runs; empty command keeps the image's ENTRYPOINT",
     "    env                   extra environment; TOGETHER_* names are the platform's",
     "    memory                optional memory request and limit, e.g. 64Gi",
