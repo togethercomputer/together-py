@@ -209,24 +209,23 @@ def _custom_engine_fields(model_config: Config) -> list[tuple[str, str]]:
     """Detail lines for a custom-engine config; its fields aren't in the SDK
     types yet, so they're read from the raw response."""
     raw = model_config.to_dict()
-    if not raw.get("customEngine"):
+    engine = cast("dict[str, Any]", raw.get("customEngine") or {})
+    if not engine:
         return []
-    from together.lib.cli.api.models.configs.custom import spec_from_config
-
-    spec = spec_from_config(raw)
-    engine: dict[str, Any] = spec["custom_engine"]
-    worker: dict[str, Any] = engine["worker"]
-    out: list[tuple[str, str]] = [("Engine", f"Custom ({engine['mode']})")]
-    if spec["description"]:
-        out.append(("Description", str(spec["description"])))
-    if worker.get("max_running_requests") is not None:
-        out.append(("Max requests", str(worker["max_running_requests"])))
-    out.append(("GPUs", f"{worker['gpu_count']}x {worker['gpu_type']}"))
-    out.append(("Image", str(worker["image"])))
-    words: list[str] = [*worker["command"], *worker["args"]]
+    worker: dict[str, Any] = engine.get("worker") or {}
+    image: dict[str, Any] = worker.get("image") or {}
+    mode = str(engine.get("mode") or "").removeprefix("CUSTOM_ENGINE_MODE_").lower()
+    out: list[tuple[str, str]] = [("Engine", f"Custom ({mode})")]
+    if raw.get("description"):
+        out.append(("Description", str(raw["description"])))
+    if worker.get("maxRunningRequests") is not None:
+        out.append(("Max requests", str(worker["maxRunningRequests"])))
+    out.append(("GPUs", f"{worker.get('gpuCount') or 0}x {worker.get('gpuType') or ''}"))
+    out.append(("Image", f"{image.get('registry', '')}/{image.get('repository', '')}@{image.get('digest', '')}"))
+    words = [str(w) for w in cast("list[object]", [*(worker.get("command") or []), *(worker.get("args") or [])])]
     if words:
         out.append(("Command", shlex.join(words)))
-    env: dict[str, str] = worker["env"]
+    env: dict[str, Any] = worker.get("env") or {}
     for name, value in sorted(env.items()):
         out.append(("Env", f"{name}={value}"))
     if worker.get("memory"):

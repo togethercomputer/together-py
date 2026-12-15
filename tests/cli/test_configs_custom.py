@@ -14,20 +14,19 @@ from together.lib.cli.api.models.configs import custom
 DIGEST = "sha256:" + "0123456789abcdef" * 4
 IMAGE = f"registry.together.ai/proj/engine@{DIGEST}"
 
-SPEC = f"""
+REQUEST = f"""
+model: projects/proj/models/ml_1
 description: my engine
 custom_engine:
-  mode: worker_direct
+  mode: CUSTOM_ENGINE_MODE_WORKER_DIRECT
   worker:
     gpu_type: h100-80gb
     gpu_count: 2
-    image: {IMAGE}
-    command: [/serve]
-    args: --port 8990 --flag "two words"
-    env:
-      LOG_LEVEL: debug
-    memory: 64Gi
-    max_running_requests: 32
+    image:
+      registry: registry.together.ai
+      repository: proj/engine
+      digest: {DIGEST}
+    args: [--port, "8990"]
 """
 
 WORKER: Dict[str, Any] = {
@@ -53,65 +52,8 @@ def _api_config() -> Dict[str, Any]:
     }
 
 
-def test_parse_spec_builds_the_api_body() -> None:
-    assert custom.parse_spec(SPEC) == {
-        "description": "my engine",
-        "customEngine": {"mode": "CUSTOM_ENGINE_MODE_WORKER_DIRECT", "worker": WORKER},
-    }
-
-
-def _worker(lines: str) -> str:
-    return "custom_engine:\n  mode: worker_direct\n  worker:\n" + "".join(
-        "    " + line + "\n" for line in lines.splitlines()
-    )
-
-
-@pytest.mark.parametrize(
-    "text, message",
-    [
-        (_worker("image: registry.together.ai/proj/engine:latest"), "custom_engine.worker.image: expected"),
-        (_worker(f"image: {IMAGE}\nreplicas: 2"), "custom_engine.worker: unknown field(s): replicas"),
-        (_worker(f"image: {IMAGE}\nenv: [A]"), "env: expected"),
-        (_worker(f"image: {IMAGE}\nmax_running_requests: lots"), "max_running_requests"),
-        (_worker(f"image: {IMAGE}\ngpu_count: two"), "gpu_count: expected a whole number"),
-        (_worker(f"image: {IMAGE}\ninstance_type_id: it_1"), "unknown field(s): instance_type_id"),
-        (f"custom_engine:\n  mode: sideways\n  worker:\n    image: {IMAGE}\n", "custom_engine.mode: expected"),
-        (f"custom_engine:\n  worker:\n    image: {IMAGE}\n", "custom_engine.mode: expected"),
-        ("components: []\n", "unknown field(s): components"),
-        ("- a\n", "expected `field: value`"),
-        ("image: [\n", "not valid YAML"),
-    ],
-)
-def test_parse_spec_refuses(text: str, message: str) -> None:
-    with pytest.raises(custom.SpecError, match=message.replace("(", r"\(").replace(")", r"\)")):
-        custom.parse_spec(text)
-
-
-def test_spec_round_trips_through_the_api_shape() -> None:
-    spec = custom.spec_from_config(_api_config())
-    text = custom.render_spec(["header"], spec)
-    assert text.startswith("# header\n")
-    assert custom.parse_spec(text) == custom.parse_spec(SPEC)
-
-
-REQUEST = f"""
-model: projects/proj/models/ml_1
-description: my engine
-custom_engine:
-  mode: CUSTOM_ENGINE_MODE_WORKER_DIRECT
-  worker:
-    gpu_type: h100-80gb
-    gpu_count: 2
-    image:
-      registry: registry.together.ai
-      repository: proj/engine
-      digest: {DIGEST}
-    args: [--port, "8990"]
-"""
-
-
-def test_load_request_is_the_yaml_field_for_field() -> None:
-    assert custom.load_request(REQUEST) == {
+def test_load_body_is_the_yaml_field_for_field() -> None:
+    assert custom.load_body(REQUEST) == {
         "model": "projects/proj/models/ml_1",
         "description": "my engine",
         "custom_engine": {
@@ -127,14 +69,18 @@ def test_load_request_is_the_yaml_field_for_field() -> None:
 
 
 @pytest.mark.parametrize("text", ["- a list", "just text", "a: [unclosed"])
-def test_load_request_refuses_what_isnt_a_yaml_mapping(text: str) -> None:
+def test_load_body_refuses_what_isnt_a_yaml_mapping(text: str) -> None:
     with pytest.raises(custom.SpecError):
-        custom.load_request(text)
+        custom.load_body(text)
 
 
 def test_template_request_round_trips_through_the_editor() -> None:
     template = custom.template_request("proj")
-    assert custom.load_request(custom.render_spec(["help"], template)) == template
+    assert custom.load_body(custom.render_body(["help"], template)) == template
+
+
+def test_a_downloaded_config_round_trips_through_the_editor() -> None:
+    assert custom.load_body(custom.render_body(["help"], _api_config())) == _api_config()
 
 
 def test_with_error_replaces_an_earlier_error() -> None:
@@ -175,7 +121,7 @@ async def test_create_from_file_posts_the_file_as_the_request(tmp_path: Any) -> 
     await custom.create(file=str(path), config=config)
 
     assert config.client.post.call_args.args[0] == "/v2/projects/proj/configs"
-    assert config.client.post.call_args.kwargs["body"] == custom.load_request(REQUEST)
+    assert config.client.post.call_args.kwargs["body"] == custom.load_body(REQUEST)
 
 
 @pytest.mark.asyncio
@@ -226,7 +172,7 @@ async def test_create_unchanged_template_creates_nothing(monkeypatch: pytest.Mon
 
 
 @pytest.mark.asyncio
-async def test_edit_patches_the_config_with_the_edited_spec(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_edit_patches_the_downloaded_config_as_edited(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(custom, "run_editor", _debug_to_info)
     config = _config()
     config.client.get = AsyncMock(return_value=_api_config())
@@ -234,11 +180,24 @@ async def test_edit_patches_the_config_with_the_edited_spec(monkeypatch: pytest.
 
     await custom.edit("cr_1", file=None, config=config)
 
+    want = _api_config()
+    want["customEngine"]["worker"]["env"] = {"LOG_LEVEL": "info"}
     assert config.client.patch.call_args.args[0] == "/v2/projects/proj/configs/cr_1"
-    body = config.client.patch.call_args.kwargs["body"]
-    assert body["customEngine"]["worker"]["env"] == {"LOG_LEVEL": "info"}
-    assert body["id"] == "cr_1"
-    assert body["referenceModel"] == "projects/proj/models/ml_1"
+    assert config.client.patch.call_args.kwargs["body"] == want
+
+
+@pytest.mark.asyncio
+async def test_edit_from_file_patches_the_file_as_the_config(tmp_path: Any) -> None:
+    path = tmp_path / "c.yaml"
+    path.write_text(custom.render_body([], _api_config()))
+    config = _config()
+    config.client.get = AsyncMock()
+    config.client.patch = AsyncMock(return_value={"id": "cr_2"})
+
+    await custom.edit("cr_1", file=str(path), config=config)
+
+    assert config.client.patch.call_args.kwargs["body"] == _api_config()
+    config.client.get.assert_not_awaited()
 
 
 @pytest.mark.asyncio
