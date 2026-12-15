@@ -183,7 +183,11 @@ async def test_create_reports_the_new_revision_id(tmp_path: Any, monkeypatch: py
     path = tmp_path / "c.yaml"
     path.write_text(REQUEST)
     printed: List[str] = []
-    monkeypatch.setattr(custom.console, "print", lambda *a, **_: printed.append(" ".join(map(str, a))))
+
+    def record(*args: object, **_: object) -> None:
+        printed.append(" ".join(str(a) for a in args))
+
+    monkeypatch.setattr(custom.console, "print", record)
     config = _config()
     config.client.post = AsyncMock(return_value={"revisionId": "cr_new"})
 
