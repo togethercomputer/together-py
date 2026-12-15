@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from types import SimpleNamespace
 from typing import Any, Dict, List
 from unittest.mock import AsyncMock, MagicMock
 
@@ -95,11 +94,47 @@ def test_spec_round_trips_through_the_api_shape() -> None:
     assert custom.parse_spec(text) == custom.parse_spec(SPEC)
 
 
-def test_template_parses_once_the_image_is_filled_in() -> None:
-    text = custom.render_spec([], custom.template_spec("proj")).replace(
-        "registry.together.ai/proj/<name>@sha256:<digest>", IMAGE
-    )
-    assert custom.parse_spec(text)["customEngine"]["mode"] == "CUSTOM_ENGINE_MODE_WORKER_DIRECT"
+REQUEST = f"""
+model: projects/proj/models/ml_1
+description: my engine
+custom_engine:
+  mode: CUSTOM_ENGINE_MODE_WORKER_DIRECT
+  worker:
+    gpu_type: h100-80gb
+    gpu_count: 2
+    image:
+      registry: registry.together.ai
+      repository: proj/engine
+      digest: {DIGEST}
+    args: [--port, "8990"]
+"""
+
+
+def test_load_request_is_the_yaml_field_for_field() -> None:
+    assert custom.load_request(REQUEST) == {
+        "model": "projects/proj/models/ml_1",
+        "description": "my engine",
+        "custom_engine": {
+            "mode": "CUSTOM_ENGINE_MODE_WORKER_DIRECT",
+            "worker": {
+                "gpu_type": "h100-80gb",
+                "gpu_count": 2,
+                "image": {"registry": "registry.together.ai", "repository": "proj/engine", "digest": DIGEST},
+                "args": ["--port", "8990"],
+            },
+        },
+    }
+
+
+@pytest.mark.parametrize("text", ["- a list", "just text", "a: [unclosed"])
+def test_load_request_refuses_what_isnt_a_yaml_mapping(text: str) -> None:
+    with pytest.raises(custom.SpecError):
+        custom.load_request(text)
+
+
+def test_template_request_round_trips_through_the_editor() -> None:
+    template = custom.template_request("proj")
+    assert custom.load_request(custom.render_spec(["help"], template)) == template
 
 
 def test_with_error_replaces_an_earlier_error() -> None:
@@ -131,45 +166,45 @@ def _bad_request(message: str) -> BadRequestError:
 
 
 @pytest.mark.asyncio
-async def test_create_from_file_posts_the_body_with_the_model(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
-    monkeypatch.setattr(
-        custom,
-        "resolve_model_reference",
-        AsyncMock(return_value=SimpleNamespace(reference_model=None, reference_model_id="ml_1")),
-    )
+async def test_create_from_file_posts_the_file_as_the_request(tmp_path: Any) -> None:
     path = tmp_path / "c.yaml"
-    path.write_text(SPEC)
+    path.write_text(REQUEST)
     config = _config()
-    config.client.post = AsyncMock(return_value={"id": "cr_new"})
+    config.client.post = AsyncMock(return_value={"revisionId": "cr_new"})
 
-    await custom.create("ml_1", file=str(path), config=config)
+    await custom.create(file=str(path), config=config)
 
-    url = config.client.post.call_args.args[0]
-    body = config.client.post.call_args.kwargs["body"]
-    assert url == "/v2/projects/proj/configs"
-    assert body["model"] == "projects/proj/models/ml_1"
-    assert "referenceModel" not in body and "referenceModelId" not in body
-    assert body["customEngine"]["worker"]["image"]["digest"] == DIGEST
+    assert config.client.post.call_args.args[0] == "/v2/projects/proj/configs"
+    assert config.client.post.call_args.kwargs["body"] == custom.load_request(REQUEST)
+
+
+@pytest.mark.asyncio
+async def test_create_reports_the_new_revision_id(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "c.yaml"
+    path.write_text(REQUEST)
+    printed: List[str] = []
+    monkeypatch.setattr(custom.console, "print", lambda *a, **_: printed.append(" ".join(map(str, a))))
+    config = _config()
+    config.client.post = AsyncMock(return_value={"revisionId": "cr_new"})
+
+    await custom.create(file=str(path), config=config)
+
+    assert "cr_new" in printed[0]
 
 
 @pytest.mark.asyncio
 async def test_create_reopens_the_editor_on_a_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        custom,
-        "resolve_model_reference",
-        AsyncMock(return_value=SimpleNamespace(reference_model=None, reference_model_id="ml_1")),
-    )
     shown: List[str] = []
 
     def editor(text: str) -> str:
         shown.append(text)
-        return SPEC
+        return REQUEST
 
     monkeypatch.setattr(custom, "run_editor", editor)
     config = _config()
-    config.client.post = AsyncMock(side_effect=[_bad_request("instance type unknown"), {"id": "cr_new"}])
+    config.client.post = AsyncMock(side_effect=[_bad_request("instance type unknown"), {"revisionId": "cr_new"}])
 
-    await custom.create("ml_1", file=None, config=config)
+    await custom.create(file=None, config=config)
 
     assert config.client.post.await_count == 2
     assert shown[1].startswith("# ERROR: instance type unknown\n")
@@ -177,16 +212,11 @@ async def test_create_reopens_the_editor_on_a_refusal(monkeypatch: pytest.Monkey
 
 @pytest.mark.asyncio
 async def test_create_unchanged_template_creates_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        custom,
-        "resolve_model_reference",
-        AsyncMock(return_value=SimpleNamespace(reference_model=None, reference_model_id="ml_1")),
-    )
     monkeypatch.setattr(custom, "run_editor", _unchanged)
     config = _config()
     config.client.post = AsyncMock()
 
-    await custom.create("ml_1", file=None, config=config)
+    await custom.create(file=None, config=config)
 
     config.client.post.assert_not_awaited()
 

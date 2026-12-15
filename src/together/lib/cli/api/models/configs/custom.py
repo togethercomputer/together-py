@@ -22,7 +22,6 @@ from together._utils._json import openapi_dumps
 from together.lib.cli.utils.config import CLIConfig, CLIConfigParameter
 from together.lib.cli.utils._console import console
 from together.lib.cli.components.loader import show_loading_status
-from together.lib.cli.api.endpoints._utils._resolve_model import resolve_model_reference
 
 DEFAULT_REGISTRY = "registry.together.ai"
 MODE_PREFIX = "CUSTOM_ENGINE_MODE_"
@@ -151,15 +150,28 @@ def spec_from_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def template_spec(project: str) -> Dict[str, Any]:
+def load_request(text: str) -> Dict[str, Any]:
+    """Read the YAML as the CreateCustomEngineConfig request body, field for field."""
+    yaml = _yaml()
+    try:
+        doc = yaml.safe_load(text)
+    except yaml.YAMLError as e:
+        raise SpecError(f"not valid YAML: {e}") from e
+    if not isinstance(doc, dict):
+        raise SpecError("expected `field: value` lines")
+    return cast(Dict[str, Any], doc)
+
+
+def template_request(project: str) -> Dict[str, Any]:
     return {
+        "model": f"projects/{project}/models/<model_id>",
         "description": "",
         "custom_engine": {
-            "mode": "worker_direct",
+            "mode": "CUSTOM_ENGINE_MODE_WORKER_DIRECT",
             "worker": {
                 "gpu_type": "h100-80gb",
                 "gpu_count": 1,
-                "image": f"{DEFAULT_REGISTRY}/{project}/<name>@sha256:<digest>",
+                "image": {"registry": DEFAULT_REGISTRY, "repository": f"{project}/<name>", "digest": "sha256:<digest>"},
                 "command": [],
                 "args": [],
                 "env": {},
@@ -182,6 +194,26 @@ _HELP = [
     "  worker:",
     "    gpu_type, gpu_count   the GPUs each replica runs on, e.g. h100-80gb and 1, 2, 4 or 8",
     "    image                 registry/repository@sha256:..., in your project's path in the Together registry",
+    "    command, args         what the container runs; empty command keeps the image's ENTRYPOINT",
+    "    env                   extra environment; TOGETHER_* names are the platform's",
+    "    memory                optional memory request and limit, e.g. 64Gi",
+    "    max_running_requests  requests the engine serves at once (also TOGETHER_MAX_RUNNING_REQUESTS)",
+    "",
+    "The engine serves the OpenAI routes and GET /health on TOGETHER_HTTP_PORT (8990),",
+    "with the model's weights at TOGETHER_MODEL_PATH (/data/model).",
+    "Save unchanged, or quit without saving, to cancel.",
+]
+
+
+_CREATE_HELP = [
+    "",
+    "The fields of the CreateCustomEngineConfig request:",
+    "model                 projects/{project}/models/{model_id}, the model whose weights the engine serves",
+    "custom_engine:",
+    "  mode                CUSTOM_ENGINE_MODE_WORKER_DIRECT (WORKER_BEHIND_GATEWAY isn't available yet)",
+    "  worker:",
+    "    gpu_type, gpu_count   the GPUs each replica runs on, e.g. h100-80gb and 1, 2, 4 or 8",
+    "    image                 registry, repository and digest (sha256:...), in your project's path in the Together registry",
     "    command, args         what the container runs; empty command keeps the image's ENTRYPOINT",
     "    env                   extra environment; TOGETHER_* names are the platform's",
     "    memory                optional memory request and limit, e.g. 64Gi",
@@ -241,23 +273,22 @@ def _project(config: CLIConfig) -> str:
     return config.project_id or config.client._get_project_id_path_param()  # pyright: ignore[reportPrivateUsage]
 
 
-async def _edit_loop(text: str, send: Any) -> Optional[Dict[str, Any]]:
+async def _edit_loop(text: str, send: Any, parse: Any = parse_spec) -> Optional[Dict[str, Any]]:
     """Open the editor until the server takes the config; None when cancelled."""
     while True:
         edited = await asyncio.to_thread(run_editor, text)
         if edited == text:
             return None
         try:
-            return cast(Dict[str, Any], await send(parse_spec(edited)))
+            return cast(Dict[str, Any], await send(parse(edited)))
         except (SpecError, BadRequestError) as e:
             text = with_error(edited, _error_message(e) if isinstance(e, BadRequestError) else str(e))
 
 
-def _report(config: CLIConfig, created: Dict[str, Any], what: str) -> None:
+def _report(config: CLIConfig, created: Dict[str, Any], new_id: str, what: str) -> None:
     if config.json:
         console.print_json(openapi_dumps(created).decode("utf-8"))
         return
-    new_id = created.get("id", "")
     console.print(f"Created [primary]{new_id}[/primary], {what}.")
     console.print(
         f"Deploy it by passing [primary]--config {new_id}[/primary] to [primary]tg endpoints deploy[/primary]."
@@ -265,44 +296,42 @@ def _report(config: CLIConfig, created: Dict[str, Any], what: str) -> None:
 
 
 async def create(
-    model: Annotated[
-        str, Parameter(help="Reference model (ID, resource path or name) whose weights the engine serves")
-    ],
     *,
     file: Annotated[
         Optional[str],
-        Parameter(name=["--file", "-f"], help="Read the config from this YAML file instead of opening an editor"),
+        Parameter(
+            name=["--file", "-f"],
+            help="Read the CreateCustomEngineConfig request from this YAML file instead of opening an editor",
+        ),
     ] = None,
     config: CLIConfigParameter,
 ) -> None:
     """Create a config that runs your own engine image."""
     project = _project(config)
-    reference = await resolve_model_reference(config, model)
-    ref = {"model": reference.reference_model or f"projects/{project}/models/{reference.reference_model_id}"}
 
     async def send(body: Dict[str, Any]) -> object:
         return await show_loading_status(
             "Creating config...",
-            config.client.post(f"/v2/projects/{project}/configs", body={**body, **ref}, cast_to=object),
+            config.client.post(f"/v2/projects/{project}/configs", body=body, cast_to=object),
         )
 
     if file:
         with open(file) as f:
             text = f.read()
         try:
-            created = cast(Dict[str, Any], await send(parse_spec(text)))
+            created = cast(Dict[str, Any], await send(load_request(text)))
         except SpecError as e:
             raise CycloptsError(f"{file}: {e}") from e
     else:
         if config.non_interactive:
             raise CycloptsError("Creating a config opens an editor; pass --file in non-interactive mode.")
-        header = [f"A config running your own engine for {model}."] + _HELP
-        result = await _edit_loop(render_spec(header, template_spec(project)), send)
+        header = ["A config running your own engine."] + _CREATE_HELP
+        result = await _edit_loop(render_spec(header, template_request(project)), send, load_request)
         if result is None:
             console.print("No change; no config created.")
             return
         created = result
-    _report(config, created, "a new config in your project")
+    _report(config, created, str(created.get("revisionId", "")), "a new config in your project")
 
 
 async def edit(
@@ -348,4 +377,4 @@ async def edit(
             console.print("No change; no config saved.")
             return
         created = result
-    _report(config, created, f"a new revision of {id}'s config")
+    _report(config, created, str(created.get("id", "")), f"a new revision of {id}'s config")
