@@ -210,17 +210,50 @@ async def test_edit_refuses_a_config_that_isnt_custom() -> None:
     config.client.patch.assert_not_awaited()
 
 
-def test_config_detail_shows_custom_engine_fields() -> None:
-    lines = _utils._custom_engine_fields(Config.construct(**_api_config()))  # pyright: ignore[reportPrivateUsage]
-    assert ("Engine", "Custom (worker_direct)") in lines
-    assert ("Max requests", "32") in lines
-    assert ("Image", IMAGE) in lines
-    assert ("GPUs", "2x h100-80gb") in lines
-    assert ("Command", "/serve --port 8990 --flag 'two words'") in lines
-    assert ("Env", "LOG_LEVEL=debug") in lines
-    assert ("Memory", "64Gi") in lines
+def _plain(lines: List[str]) -> List[str]:
+    return [line.replace("[dim]", "").replace("[/dim]", "") for line in lines]
+
+
+def test_config_detail_nests_the_custom_engine() -> None:
+    lines = _plain(_utils.custom_engine_lines(Config.construct(**_api_config())))
+    assert lines == [
+        "  mode: CUSTOM_ENGINE_MODE_WORKER_DIRECT",
+        "  worker:",
+        "    gpuType: h100-80gb",
+        "    gpuCount: 2",
+        "    image:",
+        "      repository: proj/engine",
+        f"      digest: {DIGEST}",
+        "    command:",
+        "      - /serve",
+        "    args:",
+        "      - --port",
+        "      - 8990",
+        "      - --flag",
+        "      - two words",
+        "    env:",
+        "      LOG_LEVEL: debug",
+        "    memory: 64Gi",
+        "    maxRunningRequests: 32",
+    ]
+
+
+def test_config_summary_names_description_and_engine() -> None:
+    cfg = Config.construct(**_api_config())
+    assert _utils.config_description(cfg) == "my engine"
+    assert _utils.config_engine(cfg) == "Custom"
 
 
 def test_config_detail_unchanged_for_other_configs() -> None:
     cfg = Config.construct(id="cr_1", projectId="proj", referenceModelId="ml_1", selectors=[], certifications=[])
-    assert _utils._custom_engine_fields(cfg) == []  # pyright: ignore[reportPrivateUsage]
+    assert _utils.custom_engine_lines(cfg) == []
+    assert _utils.config_engine(cfg) == "Managed"
+    assert _utils.config_description(cfg) == ""
+
+
+def test_configs_table_shows_description_and_engine(capsys: pytest.CaptureFixture[str]) -> None:
+    managed = Config.construct(id="cr_2", description="sglang h100", selectors=[], certifications=[])
+    _utils.print_configs_table([Config.construct(**_api_config()), managed], empty_message="none")
+    out = capsys.readouterr().out
+    for text in ["Description", "Engine", "my engine", "Custom", "sglang h100", "Managed"]:
+        assert text in out
