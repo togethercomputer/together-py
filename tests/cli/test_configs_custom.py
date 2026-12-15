@@ -73,6 +73,11 @@ def test_load_body_refuses_what_isnt_a_yaml_mapping(text: str) -> None:
         custom.load_body(text)
 
 
+def test_template_request_has_what_the_server_requires() -> None:
+    worker = custom.template_request("proj_CfALx")["custom_engine"]["worker"]
+    assert worker["image"]["repository"] == "proj_cfalx/<name>"
+    assert worker["memory"]
+
 def test_template_request_round_trips_through_the_editor() -> None:
     template = custom.template_request("proj")
     assert custom.load_body(custom.render_body(["help"], template)) == template
