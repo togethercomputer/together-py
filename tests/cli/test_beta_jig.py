@@ -575,6 +575,7 @@ class TestBetaJigVolumes:
         src = tmp_path / "newsrc"
         (src / "sub").mkdir(parents=True)
         (src / "sub" / "b.bin").write_bytes(b"\0")
+        (src / "empty").mkdir()
 
         content = {
             "type": "files",
@@ -583,9 +584,12 @@ class TestBetaJigVolumes:
                 {"name": "a.bin"},
                 {"name": "sub/b.bin"},
                 {"name": "sub/c.bin"},
-                # these cannot stay: source has a directory at sub, and a file at sub/b.bin
+                # these cannot stay: the upload needs a directory at sub, and puts a file at sub/b.bin
                 {"name": "sub"},
                 {"name": "sub/b.bin/old"},
+                # these stay: nothing is uploaded for an empty directory, and names are case-sensitive
+                {"name": "empty"},
+                {"name": "SUB/B.BIN"},
             ],
         }
         respx_mock.get("/v1/deployments/storage/volumes/shared").mock(
@@ -616,7 +620,9 @@ class TestBetaJigVolumes:
             # be both a file and a directory, so what source has there replaces sub and sub/b.bin/old
             copies = [json.loads(call.request.content.decode()) for call in cast("list[Call]", copy_r.calls)]
             assert sorted(copies, key=lambda copy: copy["source"]) == [
+                {"source": "shared/3/SUB/B.BIN", "destination": "shared/4/SUB/B.BIN"},
                 {"source": "shared/3/a.bin", "destination": "shared/4/a.bin"},
+                {"source": "shared/3/empty", "destination": "shared/4/empty"},
                 {"source": "shared/3/sub/c.bin", "destination": "shared/4/sub/c.bin"},
             ]
             assert uploaded == [(src, "shared/4")]

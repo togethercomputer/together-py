@@ -50,7 +50,7 @@ from together.lib.cli.utils._json_mode import (
     exit_with_message,
     suppress_human_output,
 )
-from together.lib.cli.api.beta.jig._uploader import Uploader
+from together.lib.cli.api.beta.jig._uploader import Uploader, local_files
 from together.lib.cli.utils._mock_pagination import AfterParameter, mock_pagination
 
 if TYPE_CHECKING or sys.version_info < (3, 11):
@@ -1663,9 +1663,20 @@ def volumes_create(jig: Jig, name: str, source: Path) -> None:
     jig.prewarm(volume=name)
 
 
-def _replaces(source: Path, name: str) -> bool:
-    """Whether source has a file or directory at name, or a file where name needs a directory."""
-    return (source / name).exists() or any((source / parent).is_file() for parent in PurePosixPath(name).parents)
+def _unreplaced(names: list[str], uploads: set[str]) -> list[str]:
+    """The names that an upload of the files named uploads leaves alone.
+
+    An upload replaces the file it overwrites and any file that clashes with it, since a path cannot be both a
+    file and a directory.
+    """
+    upload_dirs = {parent.as_posix() for upload in uploads for parent in PurePosixPath(upload).parents}
+    return [
+        name
+        for name in names
+        if name not in uploads
+        and name not in upload_dirs
+        and not any(parent.as_posix() in uploads for parent in PurePosixPath(name).parents)
+    ]
 
 
 def _copy_unchanged_files(jig: Jig, volume: Volume, source: Path, remote_prefix: str) -> None:
@@ -1678,7 +1689,7 @@ def _copy_unchanged_files(jig: Jig, volume: Volume, source: Path, remote_prefix:
         return
     # file names are relative to the source prefix, which the API leaves out when it is empty
     current_prefix = content.source_prefix or ""
-    names = [f.name for f in content.files if f.name and not _replaces(source, f.name)]
+    names = _unreplaced([f.name for f in content.files if f.name], set(local_files(source)))
     if not names:
         return
 

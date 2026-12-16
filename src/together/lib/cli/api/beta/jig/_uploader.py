@@ -38,6 +38,11 @@ def format_filename(filename: str, max_len: int = 100) -> str:
     return "..." + filename[-(max_len - 3) :]
 
 
+def local_files(source_path: Path) -> dict[str, Path]:
+    """The files that an upload of source_path sends, by their POSIX path relative to it."""
+    return {path.relative_to(source_path).as_posix(): path for path in source_path.rglob("*") if path.is_file()}
+
+
 class Uploader:
     """Helper to handle file upload"""
 
@@ -115,14 +120,10 @@ class Uploader:
         self.semaphore = asyncio.Semaphore(UPLOAD_CONCURRENCY_LIMIT)
         self.memory_semaphore = asyncio.Semaphore(MAX_IN_MEMORY_CHUNKS)
         self.progress_lock = asyncio.Lock()
-        files_to_upload: list[tuple[Path, str, int]] = []
-
-        for file_path in source_path.rglob("*"):
-            if file_path.is_file():
-                rel_path = file_path.relative_to(source_path)
-                remote_path = f"{remote_prefix}/{rel_path.as_posix()}"
-                file_size = file_path.stat().st_size
-                files_to_upload.append((file_path, remote_path, file_size))
+        files_to_upload: list[tuple[Path, str, int]] = [
+            (file_path, f"{remote_prefix}/{name}", file_path.stat().st_size)
+            for name, file_path in local_files(source_path).items()
+        ]
 
         if not files_to_upload:
             raise ValueError(f"No files found in {source_path}")
