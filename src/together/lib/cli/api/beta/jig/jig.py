@@ -18,10 +18,11 @@ import shutil
 import typing
 import asyncio
 import tempfile
+import posixpath
 import subprocess
 import concurrent.futures
 from typing import TYPE_CHECKING, Any, Union, Literal, Callable, Optional, Annotated
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from datetime import datetime as dt, timezone, timedelta
 from functools import cached_property
 from itertools import groupby
@@ -1662,23 +1663,29 @@ def volumes_create(jig: Jig, name: str, source: Path) -> None:
     jig.prewarm(volume=name)
 
 
+def _replaces(source: Path, name: str) -> bool:
+    """Whether source has a file or directory at name, or a file where name needs a directory."""
+    return (source / name).exists() or any((source / parent).is_file() for parent in PurePosixPath(name).parents)
+
+
 def _copy_unchanged_files(jig: Jig, volume: Volume, source: Path, remote_prefix: str) -> None:
     """Carry the files of the volume's current version that source does not replace over to remote_prefix.
 
     Object storage copies them server-side, so they are not uploaded again.
     """
     content = volume.content
-    if not content or not content.source_prefix:
+    if not content or not content.files:
         return
-    current_prefix = content.source_prefix.rstrip("/")
-    names = [f.name for f in content.files or [] if f.name and not (source / f.name).is_file()]
+    # file names are relative to the source prefix, which the API leaves out when it is empty
+    current_prefix = content.source_prefix or ""
+    names = [f.name for f in content.files if f.name and not _replaces(source, f.name)]
     if not names:
         return
 
     def copy(name: str) -> None:
         jig.together.post(
             "/v1/storage/copy",
-            body={"source": f"{current_prefix}/{name}", "destination": f"{remote_prefix}/{name}"},
+            body={"source": posixpath.join(current_prefix, name), "destination": f"{remote_prefix}/{name}"},
             cast_to=httpx.Response,
             options={"timeout": _COPY_TIMEOUT},
         )
@@ -1694,6 +1701,14 @@ def volumes_update(jig: Jig, name: str, source: Path) -> None:
         volume = jig.api.volumes.retrieve(name)
     except NotFoundError:
         raise JigError(f"Volume {name} not found") from None
+
+    # a version that is still syncing, or failed to, lists only some of its files
+    status, message = _status_of(volume)
+    if status != "ready":
+        detail = f" ({message})" if message else ""
+        raise JigError(
+            f"The current version of volume {name} is {status}{detail}: an update keeps its files, so it has to be ready"
+        )
 
     new_version = (volume.current_version or 0) + 1
     remote_prefix = f"{name}/{new_version}"
