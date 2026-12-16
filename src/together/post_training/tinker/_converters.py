@@ -20,7 +20,7 @@ from .. import (
 )
 from ._compat import types
 from ._losses import loss_spec
-from .._losses import INPUT_DTYPES, validate_keys, validate_input_keys
+from .._losses import INPUT_DTYPES, validate_keys, validate_input_keys, warn_on_unmasked_prompt
 from ...types.post_training.model_input_param import ModelInput as WireModelInput
 from ...types.post_training.tensor_data_param import TensorDataParam as WireTensorData
 from ...types.post_training.model_input_chunk_param import ModelInputChunk as WireModelInputChunk
@@ -94,7 +94,8 @@ def _to_sample(datum: types.Datum, loss_fn: types.LossFnType) -> WireSample:
 
     Each loss declares its own ``loss_fn_inputs`` shape, so the datum is validated
     against that loss rather than against the union of every loss's keys — otherwise
-    a mismatch only surfaces as an opaque server rejection.
+    a mismatch only surfaces as an opaque server rejection. A policy datum sent without
+    ``weights`` or ``mask`` in rl_loop's layout warns, since its prompt stays unmasked.
 
     Args:
         datum: The tinker datum to serialize.
@@ -111,10 +112,13 @@ def _to_sample(datum: types.Datum, loss_fn: types.LossFnType) -> WireSample:
     spec = loss_spec(loss_fn)
     inputs = datum.loss_fn_inputs
     validate_input_keys(f"Datum.loss_fn_inputs for {loss_fn!r}", inputs.keys(), spec)
-    return WireSample(
+    sample = WireSample(
         model_input=_to_model_input(datum.model_input),
         loss_fn_inputs={key: _to_tensor(key, tensor) for key, tensor in inputs.items()},
     )
+    # Checked on the converted lists, so it reads one element each rather than re-reading arrays.
+    warn_on_unmasked_prompt(sample["loss_fn_inputs"], spec)
+    return sample
 
 
 def _to_loss_config(loss_fn: types.LossFnType, config: Mapping[str, float | str] | None) -> WireLossConfig:

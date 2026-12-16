@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import array
+import warnings
 from types import SimpleNamespace
 from typing import Any, cast
 from dataclasses import replace, dataclass
@@ -31,10 +32,12 @@ from together.post_training import (
     ModelInputChunk,
     EncodedTextChunk,
     ForwardBackwardResult,
+    _losses as rl_losses,
 )
 from tests.unit.post_training_wait import patch_wait
 from together.post_training._arrays import coerce_sample, coerce_gradient, coerce_model_input
 from tests.unit._post_training_fakes import FakeClient
+from together.types.post_training.loss_type import LossType
 
 
 @pytest.fixture
@@ -524,3 +527,88 @@ def test_longdouble_array_narrows_to_native_floats(np: Any) -> None:
 
     data = coerced["loss_fn_inputs"]["advantages"]["data"]
     assert json.dumps(data) == "[0.1, 0.2]"
+
+
+# rl_loop's layout: each prompt position carries target 0, logprob 0 and advantage 0, and
+# nothing masks it out.
+_UNMASKED_PROMPT_INPUTS: dict[str, list[Any]] = {
+    "target_tokens": [0, 10, 11],
+    "logprobs": [0.0, -0.5, -0.25],
+    "advantages": [0.0, 0.5, 0.5],
+}
+
+
+def _wire_dtype(key: str) -> str:
+    return "int64" if key == "target_tokens" else "float32"
+
+
+# Each kind of value a caller may pass as one input.
+_VALUE_KINDS: dict[str, Callable[[str, list[Any]], Any]] = {
+    "list": lambda _key, values: values,
+    "tensor_data": lambda key, values: {"data": values, "dtype": _wire_dtype(key)},
+    "torch": lambda key, values: FakeTensor(values, f"torch.{_wire_dtype(key)}"),
+    "numpy": lambda _key, values: pytest.importorskip("numpy").asarray(values),
+}
+
+
+def _forward_backward(monkeypatch: pytest.MonkeyPatch, inputs: dict[str, Any], loss_type: LossType) -> None:
+    patch_wait(monkeypatch, ForwardBackwardResult(loss=1.0, metrics={}))
+    session = SessionClient("sess", "res", _client=cast(Any, FakeClient()))
+    session.trainer.forward_backward(samples=[_sample(inputs, tokens=(1, 2, 3))], loss=LossConfig(type=loss_type))
+    session.stop()
+
+
+@pytest.mark.parametrize("kind", sorted(_VALUE_KINDS))
+def test_unmasked_prompt_warns_on_the_native_path(monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
+    """The tinker converter's check and message, made after coercion so every value kind reads alike."""
+    inputs = {key: _VALUE_KINDS[kind](key, values) for key, values in _UNMASKED_PROMPT_INPUTS.items()}
+
+    with pytest.warns(UserWarning) as record:
+        _forward_backward(monkeypatch, inputs, "LOSS_TYPE_PPO")
+
+    assert [str(warning.message) for warning in record] == [rl_losses._UNMASKED_PROMPT_WARNING]
+
+
+@pytest.mark.parametrize(
+    ("loss_type", "inputs"),
+    [
+        pytest.param("LOSS_TYPE_PPO", {**_UNMASKED_PROMPT_INPUTS, "weights": [0, 1, 1]}, id="weights"),
+        pytest.param("LOSS_TYPE_PPO", {**_UNMASKED_PROMPT_INPUTS, "mask": [0, 1, 1]}, id="mask"),
+        pytest.param(
+            "LOSS_TYPE_PPO", {**_UNMASKED_PROMPT_INPUTS, "logprobs": [-0.75, -0.5, -0.25]}, id="nonzero-first-logprob"
+        ),
+        pytest.param(
+            "LOSS_TYPE_PPO", {**_UNMASKED_PROMPT_INPUTS, "advantages": [0.5, 0.5, 0.5]}, id="nonzero-first-advantage"
+        ),
+        pytest.param(
+            "LOSS_TYPE_CROSS_ENTROPY", {"target_tokens": [0, 10, 11], "weights": [1, 1, 1]}, id="cross_entropy"
+        ),
+    ],
+)
+def test_native_masked_or_sampled_first_position_does_not_warn(
+    monkeypatch: pytest.MonkeyPatch, loss_type: LossType, inputs: dict[str, Any]
+) -> None:
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _forward_backward(monkeypatch, inputs, loss_type)
+
+
+@pytest.mark.parametrize(
+    ("inputs", "warns"),
+    [
+        *(
+            pytest.param(spec, wire_type != "LOSS_TYPE_CROSS_ENTROPY", id=wire_type)
+            for wire_type, spec in rl_losses.LOSS_SPECS.items()
+        ),
+        pytest.param(rl_losses.CUSTOM_FORWARD_BACKWARD_INPUTS, False, id="custom_forward_backward"),
+    ],
+)
+def test_only_losses_taking_logprobs_and_advantages_check_the_prompt(inputs: rl_losses.InputSpec, warns: bool) -> None:
+    """cross_entropy requires weights and a custom loss has no advantages, so neither is checked."""
+    tensors = coerce_sample(_sample(_UNMASKED_PROMPT_INPUTS, tokens=(1, 2, 3)))["loss_fn_inputs"]
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        rl_losses.warn_on_unmasked_prompt(tensors, inputs)
+
+    assert [str(warning.message) for warning in caught] == ([rl_losses._UNMASKED_PROMPT_WARNING] if warns else [])

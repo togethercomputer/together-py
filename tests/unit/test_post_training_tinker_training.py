@@ -18,12 +18,13 @@ pytest.importorskip("tinker")
 import tinker
 from tinker import types
 
-from together.post_training import WeightSyncType, tinker as tinker_compat, _operations as rl_ops
+from together.post_training import WeightSyncType, tinker as tinker_compat, _losses as rl_losses, _operations as rl_ops
 from tests.unit.post_training_wait import patch_wait
 from together.post_training.tinker import _training
 from tests.unit._post_training_tinker import (
     _OPERATION,
     _WEIGHTS_SYNC_OUTPUT,
+    _IGNORE_UNMASKED_PROMPT,
     _close,
     _tensors,
     _rl_loop_datum,
@@ -31,6 +32,8 @@ from tests.unit._post_training_tinker import (
     _training_client,
     _session_with_operations,
 )
+
+pytestmark = _IGNORE_UNMASKED_PROMPT
 
 
 def _scored_output(*logprobs: list[float]) -> dict[str, Any]:
@@ -383,6 +386,21 @@ def test_weights_do_not_warn_when_semantics_agree(
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         _training_client(session).forward_backward([datum], loss_fn)
+
+
+def test_unmasked_prompt_warns_once_across_datums_and_checks() -> None:
+    """The converter and the shared submitter both check every datum. The message carries
+    no per-datum values, so Python's default filter shows it once per process."""
+    session = _session_with_operations(forward_backward=AsyncMock(return_value=_OPERATION))
+    training = _training_client(session)
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("default")
+        training.forward_backward([_rl_loop_datum(), _rl_loop_datum()], "ppo")
+        training.forward_backward([_rl_loop_datum()], "importance_sampling")
+
+    assert [str(warning.message) for warning in caught] == [rl_losses._UNMASKED_PROMPT_WARNING]
+    _close(session)
 
 
 async def test_training_async_returns_shared_future(monkeypatch: pytest.MonkeyPatch) -> None:
