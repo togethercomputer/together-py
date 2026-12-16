@@ -1268,7 +1268,7 @@ storage_app.command(
 storage_app.command(
     (f"{_CLI}.beta.jig.jig:jig_volumes_update_cli"),
     name="update",
-    help="Update a volume and re-upload files",
+    help="Update a volume: upload new and changed files, keep the rest",
     help_epilogue=JIG_VOLUMES_UPDATE_HELP_EXAMPLES,
 )
 storage_app.command((f"{_CLI}.beta.jig.jig:jig_volumes_delete_cli"), name="delete", help="Delete a volume", alias="-d")

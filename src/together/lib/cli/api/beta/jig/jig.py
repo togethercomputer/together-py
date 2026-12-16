@@ -72,6 +72,11 @@ BUILDX_OUTPUT_OPTS = "compression=zstd,compression-level=3,force-compression=tru
 BUILDX_CACHE_KEEP_SIZE = "50GB"
 BUILDX_CACHE_MIN_FREE_BYTES = 50 * 1024**3
 
+# Server-side copies of the files a volume update keeps: how many run at once, and how long one may
+# take (seconds; a large file can outlast the default request timeout)
+_COPY_CONCURRENCY = 8
+_COPY_TIMEOUT = 600
+
 _TRACK_POLL_INTERVAL = 3
 _TRACK_TIMEOUT = 600
 _TRACK_READY_TIMEOUT = 120
@@ -1657,15 +1662,43 @@ def volumes_create(jig: Jig, name: str, source: Path) -> None:
     jig.prewarm(volume=name)
 
 
+def _copy_unchanged_files(jig: Jig, volume: Volume, source: Path, remote_prefix: str) -> None:
+    """Carry the files of the volume's current version that source does not replace over to remote_prefix.
+
+    Object storage copies them server-side, so they are not uploaded again.
+    """
+    content = volume.content
+    if not content or not content.source_prefix:
+        return
+    current_prefix = content.source_prefix.rstrip("/")
+    names = [f.name for f in content.files or [] if f.name and not (source / f.name).is_file()]
+    if not names:
+        return
+
+    def copy(name: str) -> None:
+        jig.together.post(
+            "/v1/storage/copy",
+            body={"source": f"{current_prefix}/{name}", "destination": f"{remote_prefix}/{name}"},
+            cast_to=httpx.Response,
+            options={"timeout": _COPY_TIMEOUT},
+        )
+
+    console.print(f"\N{INFORMATION SOURCE} Keeping {len(names)} unchanged files from the current version")
+    with concurrent.futures.ThreadPoolExecutor(max_workers=_COPY_CONCURRENCY) as pool:
+        list(pool.map(copy, names))
+
+
 def volumes_update(jig: Jig, name: str, source: Path) -> None:
-    """Update a volume and re-upload files"""
+    """Update a volume: upload the files in source and keep the rest of the current version"""
     try:
-        volume_data = jig.api.volumes.with_raw_response.retrieve(name).json()
+        volume = jig.api.volumes.retrieve(name)
     except NotFoundError:
         raise JigError(f"Volume {name} not found") from None
 
-    new_version = int(volume_data.get("current_version", 0)) + 1  # type: ignore
+    new_version = (volume.current_version or 0) + 1
     remote_prefix = f"{name}/{new_version}"
+
+    _copy_unchanged_files(jig, volume, source, remote_prefix)
 
     console.print(f"\N{INFORMATION SOURCE} Uploading files for volume {name}")
     _asyncio_run_upload(Uploader(jig.together).upload_files(source, remote_prefix))
@@ -2142,7 +2175,10 @@ def jig_volumes_update_cli(
     config: CLIConfigParameter,
     toml_config: TomlConfigParameter = None,
 ) -> None:
-    """Create a new volume version from a local directory or S3."""
+    """Create a new volume version from a local directory or S3.
+
+    A local directory holds the files to add or replace: the current version's other files are kept.
+    """
     if path := _local_volume_source(source, aws_oidc_role_arn, watch):
 
         def inner(jig: Jig) -> Any:

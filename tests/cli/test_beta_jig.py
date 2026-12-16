@@ -566,6 +566,60 @@ class TestBetaJigVolumes:
         assert patch_body["content"] == {"type": "files", "source_prefix": "shared/4"}
         assert result.exit_code == 0
 
+    @pytest.mark.respx(base_url=base_url, assert_all_called=False)
+    @pytest.mark.parametrize("copy_status", [200, 404])
+    def test_update_copies_the_files_it_does_not_replace(
+        self, respx_mock: MockRouter, tmp_path: Path, cli_runner: CliRunner, copy_status: int
+    ) -> None:
+        _write_jig_project(tmp_path)
+        src = tmp_path / "newsrc"
+        (src / "sub").mkdir(parents=True)
+        (src / "sub" / "b.bin").write_bytes(b"\0")
+
+        content = {
+            "type": "files",
+            "source_prefix": "shared/3",
+            "files": [{"name": "a.bin"}, {"name": "sub/b.bin"}, {"name": "sub/c.bin"}],
+        }
+        respx_mock.get("/v1/deployments/storage/volumes/shared").mock(
+            return_value=httpx.Response(200, json=_volume_api_body("shared", current_version=3, content=content))
+        )
+        copy_r = respx_mock.post("/v1/storage/copy").mock(return_value=httpx.Response(copy_status, json={}))
+        patch_r = respx_mock.patch("/v1/deployments/storage/volumes/shared").mock(
+            return_value=httpx.Response(200, json=_volume_api_body("shared", current_version=4))
+        )
+
+        uploaded: list[tuple[Path, str]] = []
+
+        class _FakeUploader:
+            def __init__(self, _client: object) -> None:
+                pass
+
+            async def upload_files(self, source: Path, prefix: str) -> None:
+                uploaded.append((source, prefix))
+
+        with patch.object(_jig_mod, "Uploader", _FakeUploader):
+            with _chdir(tmp_path):
+                result = cli_runner.invoke(
+                    ["beta", "jig", "volumes", "update", "--name", "shared", "--source", str(src)],
+                )
+
+        if copy_status == 200:
+            # sub/b.bin is in the source directory, so it is uploaded rather than copied
+            copies = [json.loads(call.request.content.decode()) for call in cast("list[Call]", copy_r.calls)]
+            assert sorted(copies, key=lambda copy: copy["source"]) == [
+                {"source": "shared/3/a.bin", "destination": "shared/4/a.bin"},
+                {"source": "shared/3/sub/c.bin", "destination": "shared/4/sub/c.bin"},
+            ]
+            assert uploaded == [(src, "shared/4")]
+            assert patch_r.called
+            assert result.exit_code == 0
+        else:
+            # a file that cannot be carried over fails the update before anything is uploaded
+            assert uploaded == []
+            assert not patch_r.called
+            assert result.exit_code == 1
+
 
 _MODEL_MOUNT_PYPROJECT = f"""[project]
 name = "{_DEPLOY_NAME}"
