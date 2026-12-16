@@ -1679,8 +1679,8 @@ def _unreplaced(names: list[str], uploads: set[str]) -> list[str]:
     ]
 
 
-def _copy_unchanged_files(jig: Jig, volume: Volume, source: Path, remote_prefix: str) -> None:
-    """Carry the files of the volume's current version that source does not replace over to remote_prefix.
+def _copy_unchanged_files(jig: Jig, volume: Volume, uploads: set[str], remote_prefix: str) -> None:
+    """Carry the files of the volume's current version that the files named uploads do not replace over to remote_prefix.
 
     Object storage copies them server-side, so they are not uploaded again.
     """
@@ -1689,7 +1689,7 @@ def _copy_unchanged_files(jig: Jig, volume: Volume, source: Path, remote_prefix:
         return
     # file names are relative to the source prefix, which the API leaves out when it is empty
     current_prefix = content.source_prefix or ""
-    names = _unreplaced([f.name for f in content.files if f.name], set(local_files(source)))
+    names = _unreplaced([f.name for f in content.files if f.name], uploads)
     if not names:
         return
 
@@ -1708,6 +1708,10 @@ def _copy_unchanged_files(jig: Jig, volume: Volume, source: Path, remote_prefix:
 
 def volumes_update(jig: Jig, name: str, source: Path) -> None:
     """Update a volume: upload the files in source and keep the rest of the current version"""
+    uploads = set(local_files(source))
+    if not uploads:
+        raise JigError(f"No files found in {source}")
+
     try:
         volume = jig.api.volumes.retrieve(name)
     except NotFoundError:
@@ -1724,7 +1728,7 @@ def volumes_update(jig: Jig, name: str, source: Path) -> None:
     new_version = (volume.current_version or 0) + 1
     remote_prefix = f"{name}/{new_version}"
 
-    _copy_unchanged_files(jig, volume, source, remote_prefix)
+    _copy_unchanged_files(jig, volume, uploads, remote_prefix)
 
     console.print(f"\N{INFORMATION SOURCE} Uploading files for volume {name}")
     _asyncio_run_upload(Uploader(jig.together).upload_files(source, remote_prefix))

@@ -634,6 +634,30 @@ class TestBetaJigVolumes:
             assert not patch_r.called
             assert result.exit_code == 1
 
+    @pytest.mark.respx(base_url=base_url, assert_all_called=False)
+    def test_update_copies_nothing_when_the_source_has_no_files(
+        self, respx_mock: MockRouter, tmp_path: Path, cli_runner: CliRunner
+    ) -> None:
+        _write_jig_project(tmp_path)
+        src = tmp_path / "newsrc"
+        (src / "empty").mkdir(parents=True)
+
+        content = {"type": "files", "source_prefix": "shared/3", "files": [{"name": "a.bin"}]}
+        respx_mock.get("/v1/deployments/storage/volumes/shared").mock(
+            return_value=httpx.Response(200, json=_volume_api_body("shared", current_version=3, content=content))
+        )
+        copy_r = respx_mock.post("/v1/storage/copy").mock(return_value=httpx.Response(200, json={}))
+
+        with _chdir(tmp_path):
+            result = cli_runner.invoke(
+                ["beta", "jig", "volumes", "update", "--name", "shared", "--source", str(src)],
+            )
+
+        # the upload would fail for want of files, so nothing is copied for it first
+        assert not copy_r.called
+        assert result.exit_code == 1
+        assert "No files found" in result.output
+
     @pytest.mark.respx(base_url=base_url)
     def test_update_copies_the_files_of_a_volume_without_a_source_prefix(
         self, respx_mock: MockRouter, tmp_path: Path, cli_runner: CliRunner
