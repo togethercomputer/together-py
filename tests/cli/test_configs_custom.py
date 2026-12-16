@@ -78,6 +78,7 @@ def test_template_request_has_what_the_server_requires() -> None:
     assert worker["image"]["repository"] == "proj_cfalx/<name>"
     assert worker["memory"]
 
+
 def test_template_request_round_trips_through_the_editor() -> None:
     template = custom.template_request("proj")
     assert custom.load_body(custom.render_body(["help"], template)) == template
