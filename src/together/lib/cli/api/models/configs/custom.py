@@ -220,7 +220,7 @@ async def create(
             console.print("No change; no config created.")
             return
         created = result
-    _report(config, created, str(created.get("revisionId", "")), "a new config in your project")
+    _report(config, created, str(created.get("id", "")), "a new config in your project")
 
 
 async def edit(

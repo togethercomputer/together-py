@@ -121,7 +121,7 @@ async def test_create_from_file_posts_the_file_as_the_request(tmp_path: Any) -> 
     path = tmp_path / "c.yaml"
     path.write_text(REQUEST)
     config = _config()
-    config.client.post = AsyncMock(return_value={"revisionId": "cr_new"})
+    config.client.post = AsyncMock(return_value={"id": "cr_new", "customEngine": {}})
 
     await custom.create(file=str(path), config=config)
 
@@ -130,7 +130,7 @@ async def test_create_from_file_posts_the_file_as_the_request(tmp_path: Any) -> 
 
 
 @pytest.mark.asyncio
-async def test_create_reports_the_new_revision_id(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_create_reports_the_new_config_id(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     path = tmp_path / "c.yaml"
     path.write_text(REQUEST)
     printed: List[str] = []
@@ -140,7 +140,7 @@ async def test_create_reports_the_new_revision_id(tmp_path: Any, monkeypatch: py
 
     monkeypatch.setattr(custom.console, "print", record)
     config = _config()
-    config.client.post = AsyncMock(return_value={"revisionId": "cr_new"})
+    config.client.post = AsyncMock(return_value={"id": "cr_new", "customEngine": {}})
 
     await custom.create(file=str(path), config=config)
 
@@ -157,7 +157,9 @@ async def test_create_reopens_the_editor_on_a_refusal(monkeypatch: pytest.Monkey
 
     monkeypatch.setattr(custom, "run_editor", editor)
     config = _config()
-    config.client.post = AsyncMock(side_effect=[_bad_request("instance type unknown"), {"revisionId": "cr_new"}])
+    config.client.post = AsyncMock(
+        side_effect=[_bad_request("instance type unknown"), {"id": "cr_new", "customEngine": {}}]
+    )
 
     await custom.create(file=None, config=config)
 
