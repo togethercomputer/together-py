@@ -288,6 +288,11 @@ def _check_csv(
             report_dict["message"] = "CSV file is empty or has no header."
             report_dict["is_check_passed"] = False
             return report_dict
+        if len(set(reader.fieldnames)) != len(reader.fieldnames):
+            report_dict["message"] = "CSV header contains duplicate column names."
+            report_dict["load_csv"] = False
+            report_dict["is_check_passed"] = False
+            return report_dict
         idx = -1
 
         try:
