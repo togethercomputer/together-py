@@ -79,6 +79,16 @@ def test_template_request_has_what_the_server_requires() -> None:
     assert worker["memory"]
 
 
+def test_template_request_shows_the_lifecycle_defaults() -> None:
+    lifecycle = custom.template_request("proj")["custom_engine"]["worker"]["lifecycle"]
+    assert lifecycle == {
+        "startup_timeout_seconds": 20000,
+        "readiness": {"http_path": "/health", "failure_threshold_seconds": 60},
+        "liveness": {"http_path": "/health", "failure_threshold_seconds": 200},
+        "termination_grace_period_seconds": 300,
+    }
+
+
 def test_template_request_round_trips_through_the_editor() -> None:
     template = custom.template_request("proj")
     assert custom.load_body(custom.render_body(["help"], template)) == template
