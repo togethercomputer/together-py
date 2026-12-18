@@ -1,5 +1,17 @@
 # Changelog
 
+## [3.8.0](https://github.com/togethercomputer/together-py/compare/v3.7.0...v3.8.0) (2026-12-18)
+
+
+### Features
+
+* **cli:** add model_name and traffic_weight to jig deploy config ([#691](https://github.com/togethercomputer/together-py/issues/691)) ([220cec1](https://github.com/togethercomputer/together-py/commit/220cec1669eba4599cba971d55699f0401e75988))
+
+
+### Bug Fixes
+
+* Ensure CLI operations that write to disk are validated and resolve to requested destination ([#711](https://github.com/togethercomputer/together-py/issues/711)) ([22ac032](https://github.com/togethercomputer/together-py/commit/22ac0328da313fbd5c7ed7530f79fa4b83b0a841))
+
 ## [3.7.0](https://github.com/togethercomputer/together-py/compare/v3.6.0...v3.7.0) (2026-12-11)
 
 
