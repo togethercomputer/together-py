@@ -22,11 +22,13 @@ jobs:
   back-sync:
     # Fast-forward production main back onto staging so the trunks stay identical.
     runs-on: ubuntu-latest
+    environment: stlc-main
     if: >-
+      github.ref == 'refs/heads/main' && github.ref_protected &&
       github.repository == 'togethercomputer/together-py-staging' &&
       (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'repository_dispatch')
     permissions:
-      contents: write
+      contents: read
     concurrency:
       group: stlc-back-sync
       cancel-in-progress: true
@@ -34,21 +36,23 @@ jobs:
       PRODUCTION_REPO: togethercomputer/together-py
     steps:
       - name: Check out staging
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Mint STLC app token (scoped to SDK staging repos)
+      - name: Mint token for together-py-staging
         id: app-token
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          client-id: ${{ secrets.STLC_WORKFLOW_APP_CLIENT_ID }}
-          private-key: ${{ secrets.STLC_WORKFLOW_APP_PRIVATE_KEY }}
+          client-id: Iv23liPY7LnnEOacZeiF
+          private-key: ${{ secrets.STLC_MAIN_PRIVATE_KEY }}
           owner: togethercomputer
-          repositories: |
-            together-py-staging
-            together-py
+          repositories: together-py-staging
+          permission-contents: write
+          # Both trunks mirror commits that can include .github/workflows.
+          permission-workflows: write
+          permission-pull-requests: write
 
       - name: Configure auth for github
         env:
@@ -59,11 +63,9 @@ jobs:
           gh auth setup-git
 
       - name: Fetch production main
-        env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
-          git remote add production "https://x-access-token:${GH_TOKEN}@github.com/${PRODUCTION_REPO}.git"
-          git fetch production main
+          git remote add production "https://github.com/${PRODUCTION_REPO}.git"
+          git -c credential.helper= fetch production main
 
       - name: Check whether production is ahead of staging
         id: diff
@@ -164,7 +166,7 @@ jobs:
   #   steps:
   #     - name: Mint STLC app token (scoped to SDK staging repo)
   #       id: app-token
-  #       uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2
+  #       uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
   #       with:
   #         client-id: ${{ secrets.STLC_RELEASE_APP_CLIENT_ID }}
   #         private-key: ${{ secrets.STLC_RELEASE_APP_PRIVATE_KEY }}
@@ -214,7 +216,9 @@ jobs:
     # re-seal now instead of waiting for its scheduled sync. The loop guards skip
     # stlc's own pushes, so the bot's commits can't trigger a re-seal loop.
     runs-on: ubuntu-latest
+    environment: stlc-main
     if: >-
+      github.ref == 'refs/heads/main' && github.ref_protected &&
       github.repository == 'togethercomputer/together-py-staging' &&
       github.event_name == 'push'
     permissions:
@@ -227,12 +231,13 @@ jobs:
     steps:
       - name: Mint STLC app token (scoped to SDK staging repos)
         id: app-token
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          client-id: ${{ secrets.STLC_WORKFLOW_APP_CLIENT_ID }}
-          private-key: ${{ secrets.STLC_WORKFLOW_APP_PRIVATE_KEY }}
+          client-id: Iv23liPY7LnnEOacZeiF
+          private-key: ${{ secrets.STLC_MAIN_PRIVATE_KEY }}
           owner: togethercomputer
           repositories: openapi
+          permission-contents: write
 
       - name: Loop-guard and send re-seal dispatch
         env:
@@ -246,7 +251,7 @@ jobs:
           set -euo pipefail
 
           # Loop guard 1: skip the stlc "Build SDK" squash commit (Stainless-Generated-From trailer).
-          if printf '%s' "$HEAD_MSG" | grep -q 'Stainless-Generated-From'; then
+          if grep -q 'Stainless-Generated-From' <<< "$HEAD_MSG"; then
             echo "Head commit is an stlc build — skipping re-seal dispatch."
             exit 0
           fi

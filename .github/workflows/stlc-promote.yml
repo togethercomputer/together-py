@@ -18,29 +18,40 @@ permissions:
   contents: read
 
 jobs:
-  promote:
+  production-gate:
     runs-on: ubuntu-latest
-    if: github.repository == 'togethercomputer/together-py-staging'
+    if: github.repository == 'togethercomputer/together-py-staging' && github.ref == 'refs/heads/main' && github.ref_protected
     environment: production
+    permissions: {}
+    steps:
+      - run: echo "Production environment checks passed"
+
+  promote:
+    needs: production-gate
+    runs-on: ubuntu-latest
+    if: github.repository == 'togethercomputer/together-py-staging' && github.ref == 'refs/heads/main' && github.ref_protected
+    environment: stlc-main
     env:
       PRODUCTION_REPO: togethercomputer/together-py
     steps:
       - name: Check out staging
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Mint STLC app token (scoped to SDK staging repos)
+      - name: Mint token for together-py
         id: app-token
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          client-id: ${{ secrets.STLC_WORKFLOW_APP_CLIENT_ID }}
-          private-key: ${{ secrets.STLC_WORKFLOW_APP_PRIVATE_KEY }}
+          client-id: Iv23liPY7LnnEOacZeiF
+          private-key: ${{ secrets.STLC_MAIN_PRIVATE_KEY }}
           owner: togethercomputer
-          repositories: |
-            together-py-staging
-            together-py
+          repositories: together-py
+          permission-contents: write
+          # Both trunks mirror commits that can include .github/workflows.
+          permission-workflows: write
+          permission-pull-requests: write
       - name: Configure auth for github
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
