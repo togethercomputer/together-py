@@ -230,7 +230,7 @@ class Uploader:
             )
 
             await self.increment_progress(0, remote_path, file_complete=True)
-        except Exception:
+        except BaseException:  # a cancelled upload is aborted too
             try:
                 self.client._client.post(
                     "/v1/storage/multipart/abort",

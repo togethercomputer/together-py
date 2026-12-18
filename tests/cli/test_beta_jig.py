@@ -17,8 +17,10 @@ from respx import MockRouter
 from respx.models import Call
 
 import together.lib.cli.api.beta.jig.jig as _jig_mod
+from together import Together
 from tests.cli.utils import CliRunner
 from together.types.beta.deployment import ModelMount as DeploymentModelMount
+from together.lib.cli.api.beta.jig._uploader import Uploader
 
 base_url = os.environ.get("TEST_API_BASE_URL", "http://127.0.0.1:4010")
 
@@ -122,6 +124,33 @@ def test_volume_upload_failure_exit_preserves_diagnostic(tmp_path: Path) -> None
     assert deleted == ["example"]
     assert exc_info.value.code == 1
     assert str(exc_info.value) == "Volume upload failed after the volume was created"
+
+
+@pytest.mark.respx(base_url=base_url, assert_all_called=False)  # the cancelled request does not count as a call
+async def test_cancelled_multipart_upload_is_aborted(respx_mock: MockRouter, tmp_path: Path) -> None:
+    (tmp_path / "weights.bin").write_bytes(b"weights")
+    uploading = asyncio.Event()
+
+    async def upload_part(_request: httpx.Request) -> httpx.Response:
+        uploading.set()
+        await asyncio.sleep(3600)
+        return httpx.Response(200)
+
+    part = {"part_number": 1, "url": f"{base_url}/part/1", "method": "PUT"}
+    respx_mock.post("/v1/storage/multipart/init").mock(
+        return_value=httpx.Response(200, json={"upload_id": "upload-1", "part_upload_urls": [part]})
+    )
+    respx_mock.put("/part/1").mock(side_effect=upload_part)
+    abort = respx_mock.post("/v1/storage/multipart/abort").mock(return_value=httpx.Response(200, json={}))
+
+    with patch.object(Uploader, "multipart_threshold", 1), Together(base_url=base_url, api_key="test-key") as client:
+        upload = asyncio.create_task(Uploader(client).upload_files(tmp_path, "vol/1"))
+        await asyncio.wait_for(uploading.wait(), timeout=5)
+        upload.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await upload
+
+    assert json.loads(abort.calls.last.request.content) == {"filename": "vol/1/weights.bin", "upload_id": "upload-1"}
 
 
 def _secret_api_body(name: str, **extra: object) -> dict[str, object]:
