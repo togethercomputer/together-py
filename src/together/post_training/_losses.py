@@ -215,7 +215,7 @@ _UNMASKED_PROMPT_WARNING = (
 def _first_value(tensor: object) -> object:
     """Read position 0 of one coerced wire tensor, or ``None`` if it holds no list there.
 
-    Both callers pass a tensor whose ``data`` the coercion has already turned into a list,
+    Its caller passes a tensor whose ``data`` the coercion has already turned into a list,
     so this reads one element and never walks or converts the array.
     """
     if not isinstance(tensor, Mapping):
@@ -244,7 +244,7 @@ def warn_on_unmasked_prompt(loss_fn_inputs: Mapping[str, object], inputs: InputS
         return
     if all(_first_value(loss_fn_inputs.get(key)) == 0 for key in ("logprobs", "advantages")):
         # stacklevel=1 and a message with no per-sample values, for the dedup reasons given
-        # in validate_input_keys: this warns once per process, whichever path reaches it.
+        # in validate_input_keys: this warns once per process, however many samples reach it.
         warnings.warn(_UNMASKED_PROMPT_WARNING, UserWarning, stacklevel=1)
 
 

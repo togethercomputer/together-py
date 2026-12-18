@@ -560,13 +560,28 @@ def _forward_backward(monkeypatch: pytest.MonkeyPatch, inputs: dict[str, Any], l
 
 @pytest.mark.parametrize("kind", sorted(_VALUE_KINDS))
 def test_unmasked_prompt_warns_on_the_native_path(monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
-    """The tinker converter's check and message, made after coercion so every value kind reads alike."""
+    """The check runs after coercion, so every value kind reads alike."""
     inputs = {key: _VALUE_KINDS[kind](key, values) for key, values in _UNMASKED_PROMPT_INPUTS.items()}
 
     with pytest.warns(UserWarning) as record:
         _forward_backward(monkeypatch, inputs, "LOSS_TYPE_PPO")
 
     assert [str(warning.message) for warning in record] == [rl_losses._UNMASKED_PROMPT_WARNING]
+
+
+def test_unmasked_prompt_warns_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The message carries no per-sample values, so Python's default filter shows it once per process."""
+    patch_wait(monkeypatch, ForwardBackwardResult(loss=1.0, metrics={}))
+    session = SessionClient("sess", "res", _client=cast(Any, FakeClient()))
+    samples = [_sample(_UNMASKED_PROMPT_INPUTS, tokens=(1, 2, 3)) for _ in range(2)]
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("default")
+        session.trainer.forward_backward(samples=samples, loss=LossConfig(type="LOSS_TYPE_PPO"))
+        session.trainer.forward_backward(samples=samples, loss=LossConfig(type="LOSS_TYPE_IMPORTANCE_SAMPLING"))
+
+    assert [str(warning.message) for warning in caught] == [rl_losses._UNMASKED_PROMPT_WARNING]
+    session.stop()
 
 
 @pytest.mark.parametrize(

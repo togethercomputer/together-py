@@ -13,15 +13,13 @@ from tinker.types.image_chunk import ImageChunk
 
 from together.post_training import _losses as rl_losses
 from together.post_training.tinker import _losses, _converters
-from tests.unit._post_training_tinker import _IGNORE_UNMASKED_PROMPT, _tensors, _rl_loop_datum, _advantage_datum
+from tests.unit._post_training_tinker import _tensors, _rl_loop_datum, _advantage_datum
 from together.types.post_training.tensor_data import TensorData as WireTensorData
 from together.types.post_training.sample_result import SampleResult
 from together.types.post_training.loss_fn_output import LossFnOutput
 from together.types.post_training.sampled_sequence import SampledSequence
 from together.types.post_training.prompt_top_logprobs import PromptTopLogprobs
 from together.types.post_training.forward_backward_result import ForwardBackwardResult
-
-pytestmark = _IGNORE_UNMASKED_PROMPT
 
 # Tinker losses with no Together equivalent yet; loss_spec names them unsupported.
 _UNSUPPORTED_TINKER_LOSSES = {"gspo", "stable_reinforce", "custom"}
@@ -36,12 +34,51 @@ def _rl_loop_datum_with(*, drop: tuple[str, ...] = (), **inputs: list[float]) ->
 
 
 @pytest.mark.parametrize("loss_fn", ["importance_sampling", "ppo", "cispo", "dro"])
-def test_unmasked_rl_loop_datum_warns(loss_fn: types.LossFnType) -> None:
-    """rl_loop sends no mask, so Together's metrics, and DRO's penalty, would count the prompt."""
-    with pytest.warns(UserWarning) as record:
-        _converters._to_sample(_rl_loop_datum(), loss_fn)
+def test_rl_loop_datum_masks_its_prompt(loss_fn: types.LossFnType) -> None:
+    """Tinker's RL losses reject weights, so rl_loop sends none; unmasked, Together's metrics
+    and DRO's penalty would count the prompt. The mask also keeps the unmasked-prompt warning quiet."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        sample = _converters._to_sample(_rl_loop_datum(), loss_fn)
 
-    assert [str(warning.message) for warning in record] == [rl_losses._UNMASKED_PROMPT_WARNING]
+    assert sample["loss_fn_inputs"]["mask"] == {"data": [0.0, 0.0, 0.0, 1.0, 1.0, 1.0], "dtype": "float32"}
+
+
+@pytest.mark.parametrize(
+    ("logprobs", "advantages", "mask"),
+    [
+        pytest.param(
+            [0.0, -0.5, 0.0, 0.0, -0.25, -0.125],
+            [0.0, 0.5, 0.0, 0.0, 0.5, 0.5],
+            [0.0, 1.0, 0.0, 0.0, 1.0, 1.0],
+            id="observation-turn",
+        ),
+        pytest.param(
+            [0.0, 0.0, 0.0, 0.0, -0.25, -0.125],
+            [0.0, 0.0, 0.0, 0.5, 0.5, 0.5],
+            [0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            id="sampled-logprob-0",
+        ),
+        pytest.param(
+            [0.0, 0.0, 0.0, -0.5, 0.0, -0.125],
+            [0.0] * 6,
+            [0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            id="tied-group",
+        ),
+        # The leading-run rule cannot tell a first sampled token with logprob 0 from the prompt.
+        pytest.param(
+            [0.0, 0.0, 0.0, 0.0, -0.25, -0.125],
+            [0.0] * 6,
+            [0.0, 0.0, 0.0, 0.0, 1.0, 1.0],
+            id="tied-group-first-sampled-logprob-0",
+        ),
+    ],
+)
+def test_placeholder_mask(logprobs: list[float], advantages: list[float], mask: list[float]) -> None:
+    """A placeholder has logprob 0 and advantage 0; when every advantage is 0, only the leading run counts."""
+    sample = _converters._to_sample(_rl_loop_datum_with(logprobs=logprobs, advantages=advantages), "ppo")
+
+    assert sample["loss_fn_inputs"]["mask"]["data"] == mask
 
 
 @pytest.mark.parametrize(
@@ -50,12 +87,8 @@ def test_unmasked_rl_loop_datum_warns(loss_fn: types.LossFnType) -> None:
         pytest.param("ppo", _rl_loop_datum_with(weights=[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]), id="weights"),
         pytest.param("ppo", _rl_loop_datum_with(mask=[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]), id="mask"),
         pytest.param(
-            "ppo", _rl_loop_datum_with(logprobs=[-0.75, 0.0, 0.0, -0.5, -0.25, -0.125]), id="nonzero-first-logprob"
+            "ppo", _rl_loop_datum_with(logprobs=[-0.75, -0.5, -0.5, -0.5, -0.25, -0.125]), id="no-placeholder"
         ),
-        pytest.param(
-            "ppo", _rl_loop_datum_with(advantages=[0.5, 0.0, 0.0, 0.5, 0.5, 0.5]), id="nonzero-first-advantage"
-        ),
-        # cross_entropy requires weights, so the closest to unmasked it gets is all ones.
         pytest.param(
             "cross_entropy",
             _rl_loop_datum_with(drop=("logprobs", "advantages"), weights=[1.0] * 6),
@@ -63,10 +96,15 @@ def test_unmasked_rl_loop_datum_warns(loss_fn: types.LossFnType) -> None:
         ),
     ],
 )
-def test_masked_or_sampled_first_position_does_not_warn(loss_fn: types.LossFnType, datum: types.Datum) -> None:
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        _converters._to_sample(datum, loss_fn)
+def test_datum_needing_no_mask_is_unchanged(loss_fn: types.LossFnType, datum: types.Datum) -> None:
+    sample = _converters._to_sample(datum, loss_fn)
+
+    assert sample["loss_fn_inputs"].keys() == datum.loss_fn_inputs.keys()
+
+
+def test_placeholder_mask_rejects_mismatched_lengths() -> None:
+    with pytest.raises(ValueError, match=r"\['logprobs'\] has 6 positions but 'advantages' has 5"):
+        _converters._to_sample(_rl_loop_datum_with(advantages=[0.0] * 5), "ppo")
 
 
 def test_datum_arrays_pass_through_unshifted() -> None:

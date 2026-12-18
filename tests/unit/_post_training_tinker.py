@@ -82,12 +82,6 @@ def _rl_loop_datum() -> types.Datum:
     )
 
 
-# _rl_loop_datum and _advantage_datum leave the prompt unmasked, as rl_loop.py does, so a
-# policy loss warns about it. Modules that use them for other checks set this as pytestmark;
-# the warning's own tests turn it back on.
-_IGNORE_UNMASKED_PROMPT = pytest.mark.filterwarnings("ignore:A training sample has no 'weights' or 'mask':UserWarning")
-
-
 def _tensors(*keys: str) -> dict[str, types.TensorData]:
     """One placeholder tensor per key, typed as the wire shape declares it."""
     return {
