@@ -6,7 +6,7 @@ import types
 import warnings
 from typing import Any, cast, get_args, get_origin, get_type_hints
 from dataclasses import replace, dataclass
-from collections.abc import Set as AbstractSet, Mapping
+from collections.abc import Set as AbstractSet, Mapping, Sequence
 from typing_extensions import Required
 
 from ._request_types import Sample, LossConfig
@@ -203,6 +203,51 @@ def validate_input_keys(label: str, keys: AbstractSet[str], inputs: InputSpec) -
     _require_keys(label, keys, required=inputs.required_inputs)
 
 
+_UNMASKED_PROMPT_WARNING = (
+    "A training sample has no 'weights' or 'mask' in loss_fn_inputs, and its first position has"
+    " logprobs and advantages of 0, as the prompt does in a Tinker-style datum. Together averages"
+    " the KL, ratio and clip metrics over every position not masked out, so these metrics count"
+    " the prompt. DRO's penalty, and GRPO's KL penalty when beta > 0, also train on the prompt."
+    " To leave it out, send 'weights' (or 'mask') with 0 on the prompt and 1 on the sampled tokens."
+)
+
+
+def _first_value(tensor: object) -> object:
+    """Read position 0 of one coerced wire tensor, or ``None`` if it holds no list there.
+
+    Its caller passes a tensor whose ``data`` the coercion has already turned into a list,
+    so this reads one element and never walks or converts the array.
+    """
+    if not isinstance(tensor, Mapping):
+        return None
+    data = cast("Mapping[str, object]", tensor).get("data")
+    if not isinstance(data, (list, tuple)) or not data:
+        return None
+    return cast("Sequence[object]", data)[0]
+
+
+def warn_on_unmasked_prompt(loss_fn_inputs: Mapping[str, object], inputs: InputSpec) -> None:
+    """Warn when a policy-gradient sample looks like a Tinker datum sent without a mask.
+
+    Tinker's RL datum fills each prompt position with logprob and advantage 0 and sends no
+    ``weights`` or ``mask``; the server reads a missing mask as all ones. Only position 0 is
+    read, so the cost per sample is constant. Never raises and never changes the sample.
+
+    Args:
+        loss_fn_inputs: One sample's coerced tensors, keyed by input name.
+        inputs: The request shape; only losses that require ``logprobs`` and ``advantages``
+            are checked, so ``cross_entropy`` and the custom-loss path never warn.
+    """
+    if not _POLICY_REQUIRED_INPUTS <= inputs.required_inputs:
+        return
+    if "weights" in loss_fn_inputs or "mask" in loss_fn_inputs:
+        return
+    if all(_first_value(loss_fn_inputs.get(key)) == 0 for key in ("logprobs", "advantages")):
+        # stacklevel=1 and a message with no per-sample values, for the dedup reasons given
+        # in validate_input_keys: this warns once per process, however many samples reach it.
+        warnings.warn(_UNMASKED_PROMPT_WARNING, UserWarning, stacklevel=1)
+
+
 def validate_loss_config(loss: LossConfig) -> LossSpec:
     """Validate a selected loss config and return its immutable wire contract.
 
@@ -246,6 +291,9 @@ def validate_loss_config(loss: LossConfig) -> LossSpec:
 def validate_sample(sample: Sample, inputs: InputSpec, *, label: str) -> None:
     """Validate one sample's generic loss tensor map.
 
+    ``sample`` must already be coerced. A policy-loss sample that looks like an unmasked
+    Tinker prompt warns through ``warn_on_unmasked_prompt``.
+
     Raises:
         ValueError: If ``loss_fn_inputs`` is not a mapping of tensor mappings, misses
             a key ``inputs`` requires, or carries a tensor with a disallowed dtype.
@@ -268,3 +316,4 @@ def validate_sample(sample: Sample, inputs: InputSpec, *, label: str) -> None:
             raise ValueError(
                 f"{label}.loss_fn_inputs[{key!r}].dtype must be one of {sorted(allowed_dtypes)}, got {dtype!r}"
             )
+    warn_on_unmasked_prompt(loss_fn_inputs, inputs)

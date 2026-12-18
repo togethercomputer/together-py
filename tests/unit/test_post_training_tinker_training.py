@@ -347,8 +347,8 @@ def test_operations_post_eagerly_at_call_time() -> None:
 
 
 def test_fractional_weights_warn_for_policy_losses() -> None:
-    """Together binarizes policy-loss weights while Tinker multiplies them in, so a
-    ported script would silently optimize a different objective without this warning."""
+    """Together binarizes policy-loss weights, so a script that sends fractional ones
+    would silently optimize a different objective without this warning."""
     datum = types.Datum(
         model_input=types.ModelInput.from_ints([1, 2]),
         loss_fn_inputs={
@@ -360,7 +360,7 @@ def test_fractional_weights_warn_for_policy_losses() -> None:
     )
     session = _session_with_operations(forward_backward=AsyncMock(return_value=_OPERATION))
 
-    with pytest.warns(UserWarning, match="gradients differ from Tinker"):
+    with pytest.warns(UserWarning, match="the gradients are not the weighted ones"):
         _training_client(session).forward_backward([datum], "importance_sampling")
 
 
@@ -383,6 +383,24 @@ def test_weights_do_not_warn_when_semantics_agree(
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         _training_client(session).forward_backward([datum], loss_fn)
+
+
+def test_forward_backward_sends_the_prompt_mask() -> None:
+    """The converter masks rl_loop's prompt, so the shared submitter's unmasked-prompt check stays quiet."""
+    posted: list[dict[str, Any]] = []
+
+    async def forward_backward(_session_id: str, **kwargs: Any) -> dict[str, Any]:
+        posted.append(kwargs)
+        return _OPERATION
+
+    session = _session_with_operations(forward_backward=forward_backward)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _training_client(session).forward_backward([_rl_loop_datum()], "ppo")
+
+    assert posted[0]["samples"][0]["loss_fn_inputs"]["mask"]["data"] == [0.0, 0.0, 0.0, 1.0, 1.0, 1.0]
+    _close(session)
 
 
 async def test_training_async_returns_shared_future(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -561,8 +579,8 @@ def test_forward_masks_zero_weight_positions(monkeypatch: pytest.MonkeyPatch) ->
 
 
 def test_forward_sends_the_policy_inputs_its_loss_declares() -> None:
-    """forward scores under a real loss, so an RL datum's policy keys go through as-is
-    rather than being dropped as unreadable."""
+    """forward scores under a real loss, so an RL datum's policy keys go through, with the
+    prompt mask the converter adds, rather than being dropped as unreadable."""
     posted: list[dict[str, Any]] = []
 
     async def forward_backward(_session_id: str, **kwargs: Any) -> dict[str, Any]:
@@ -572,7 +590,7 @@ def test_forward_sends_the_policy_inputs_its_loss_declares() -> None:
     session = _session_with_operations(forward_backward=forward_backward)
     _training_client(session).forward([_rl_loop_datum()], "importance_sampling")
 
-    assert set(posted[0]["samples"][0]["loss_fn_inputs"]) == {"target_tokens", "logprobs", "advantages"}
+    assert set(posted[0]["samples"][0]["loss_fn_inputs"]) == {"target_tokens", "logprobs", "advantages", "mask"}
     _close(session)
 
 
@@ -596,6 +614,7 @@ def test_forward_forwards_a_genuinely_unknown_input_with_a_warning() -> None:
         "target_tokens",
         "logprobs",
         "advantages",
+        "mask",
         "router_bias",
     }
     _close(session)

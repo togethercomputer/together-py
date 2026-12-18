@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import warnings
 from typing import Any, cast, get_args
 
 import pytest
@@ -22,6 +23,88 @@ from together.types.post_training.forward_backward_result import ForwardBackward
 
 # Tinker losses with no Together equivalent yet; loss_spec names them unsupported.
 _UNSUPPORTED_TINKER_LOSSES = {"gspo", "stable_reinforce", "custom"}
+
+
+def _rl_loop_datum_with(*, drop: tuple[str, ...] = (), **inputs: list[float]) -> types.Datum:
+    """_rl_loop_datum with the ``drop`` keys removed and the given float inputs set."""
+    datum = _rl_loop_datum()
+    kept = {key: tensor for key, tensor in datum.loss_fn_inputs.items() if key not in drop}
+    tensors = {key: types.TensorData(values, dtype="float32") for key, values in inputs.items()}
+    return types.Datum(model_input=datum.model_input, loss_fn_inputs={**kept, **tensors})
+
+
+@pytest.mark.parametrize("loss_fn", ["importance_sampling", "ppo", "cispo", "dro"])
+def test_rl_loop_datum_masks_its_prompt(loss_fn: types.LossFnType) -> None:
+    """Tinker's RL losses reject weights, so rl_loop sends none; unmasked, Together's metrics
+    and DRO's penalty would count the prompt. The mask also keeps the unmasked-prompt warning quiet."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        sample = _converters._to_sample(_rl_loop_datum(), loss_fn)
+
+    assert sample["loss_fn_inputs"]["mask"] == {"data": [0.0, 0.0, 0.0, 1.0, 1.0, 1.0], "dtype": "float32"}
+
+
+@pytest.mark.parametrize(
+    ("logprobs", "advantages", "mask"),
+    [
+        pytest.param(
+            [0.0, -0.5, 0.0, 0.0, -0.25, -0.125],
+            [0.0, 0.5, 0.0, 0.0, 0.5, 0.5],
+            [0.0, 1.0, 0.0, 0.0, 1.0, 1.0],
+            id="observation-turn",
+        ),
+        pytest.param(
+            [0.0, 0.0, 0.0, 0.0, -0.25, -0.125],
+            [0.0, 0.0, 0.0, 0.5, 0.5, 0.5],
+            [0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            id="sampled-logprob-0",
+        ),
+        pytest.param(
+            [0.0, 0.0, 0.0, -0.5, 0.0, -0.125],
+            [0.0] * 6,
+            [0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            id="tied-group",
+        ),
+        # The leading-run rule cannot tell a first sampled token with logprob 0 from the prompt.
+        pytest.param(
+            [0.0, 0.0, 0.0, 0.0, -0.25, -0.125],
+            [0.0] * 6,
+            [0.0, 0.0, 0.0, 0.0, 1.0, 1.0],
+            id="tied-group-first-sampled-logprob-0",
+        ),
+    ],
+)
+def test_placeholder_mask(logprobs: list[float], advantages: list[float], mask: list[float]) -> None:
+    """A placeholder has logprob 0 and advantage 0; when every advantage is 0, only the leading run counts."""
+    sample = _converters._to_sample(_rl_loop_datum_with(logprobs=logprobs, advantages=advantages), "ppo")
+
+    assert sample["loss_fn_inputs"]["mask"]["data"] == mask
+
+
+@pytest.mark.parametrize(
+    ("loss_fn", "datum"),
+    [
+        pytest.param("ppo", _rl_loop_datum_with(weights=[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]), id="weights"),
+        pytest.param("ppo", _rl_loop_datum_with(mask=[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]), id="mask"),
+        pytest.param(
+            "ppo", _rl_loop_datum_with(logprobs=[-0.75, -0.5, -0.5, -0.5, -0.25, -0.125]), id="no-placeholder"
+        ),
+        pytest.param(
+            "cross_entropy",
+            _rl_loop_datum_with(drop=("logprobs", "advantages"), weights=[1.0] * 6),
+            id="cross_entropy",
+        ),
+    ],
+)
+def test_datum_needing_no_mask_is_unchanged(loss_fn: types.LossFnType, datum: types.Datum) -> None:
+    sample = _converters._to_sample(datum, loss_fn)
+
+    assert sample["loss_fn_inputs"].keys() == datum.loss_fn_inputs.keys()
+
+
+def test_placeholder_mask_rejects_mismatched_lengths() -> None:
+    with pytest.raises(ValueError, match=r"\['logprobs'\] has 6 positions but 'advantages' has 5"):
+        _converters._to_sample(_rl_loop_datum_with(advantages=[0.0] * 5), "ppo")
 
 
 def test_datum_arrays_pass_through_unshifted() -> None:
