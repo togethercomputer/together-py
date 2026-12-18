@@ -31,7 +31,7 @@ from dataclasses import field, asdict, dataclass, is_dataclass
 import httpx
 from cyclopts import Parameter
 
-from together import Together
+from together import Together, AsyncTogether
 from together._types import Omit, omit
 from together._exceptions import APIError, NotFoundError, AuthenticationError
 from together._utils._json import openapi_dumps
@@ -1332,6 +1332,15 @@ def _sync_together_from_config(config: CLIConfig) -> Together:
     return client
 
 
+def _async_twin(client: Together) -> AsyncTogether:
+    """An async client with the settings of client, for requests made while files upload."""
+    twin = AsyncTogether(
+        api_key=client.api_key, base_url=client.base_url, timeout=client.timeout, max_retries=client.max_retries
+    )
+    twin._client.headers.update(CLI_REQUEST_HEADERS)
+    return twin
+
+
 def _print_json_cli_result(result: Any) -> None:
     if json_was_emitted() and result is None:
         return
@@ -1679,7 +1688,7 @@ def _unreplaced(names: list[str], uploads: set[str]) -> list[str]:
     ]
 
 
-def _copy_unchanged_files(jig: Jig, volume: Volume, uploads: set[str], remote_prefix: str) -> None:
+async def _copy_unchanged_files(jig: Jig, volume: Volume, uploads: set[str], remote_prefix: str) -> None:
     """Carry the files of the volume's current version that the files named uploads do not replace over to remote_prefix.
 
     Object storage copies them server-side, so they are not uploaded again.
@@ -1693,17 +1702,20 @@ def _copy_unchanged_files(jig: Jig, volume: Volume, uploads: set[str], remote_pr
     if not names:
         return
 
-    def copy(name: str) -> None:
-        jig.together.post(
-            "/v1/storage/copy",
-            body={"source": posixpath.join(current_prefix, name), "destination": f"{remote_prefix}/{name}"},
-            cast_to=httpx.Response,
-            options={"timeout": _COPY_TIMEOUT},
-        )
-
     console.print(f"\N{INFORMATION SOURCE} Keeping {len(names)} unchanged files from the current version")
-    with concurrent.futures.ThreadPoolExecutor(max_workers=_COPY_CONCURRENCY) as pool:
-        list(pool.map(copy, names))
+    limit = asyncio.Semaphore(_COPY_CONCURRENCY)
+    async with _async_twin(jig.together) as client:
+
+        async def copy(name: str) -> None:
+            async with limit:
+                await client.post(
+                    "/v1/storage/copy",
+                    body={"source": posixpath.join(current_prefix, name), "destination": f"{remote_prefix}/{name}"},
+                    cast_to=httpx.Response,
+                    options={"timeout": _COPY_TIMEOUT},
+                )
+
+        await asyncio.gather(*map(copy, names))
 
 
 def volumes_update(jig: Jig, name: str, source: Path) -> None:
@@ -1728,10 +1740,16 @@ def volumes_update(jig: Jig, name: str, source: Path) -> None:
     new_version = (volume.current_version or 0) + 1
     remote_prefix = f"{name}/{new_version}"
 
-    _copy_unchanged_files(jig, volume, uploads, remote_prefix)
+    async def copy_and_upload() -> None:
+        # the files that stay are copied while the new ones upload: when either fails, the event loop
+        # cancels the other on its way out
+        await asyncio.gather(
+            _copy_unchanged_files(jig, volume, uploads, remote_prefix),
+            Uploader(jig.together).upload_files(source, remote_prefix),
+        )
 
     console.print(f"\N{INFORMATION SOURCE} Uploading files for volume {name}")
-    _asyncio_run_upload(Uploader(jig.together).upload_files(source, remote_prefix))
+    _asyncio_run_upload(copy_and_upload())
 
     console.print(f"\N{INFORMATION SOURCE} Updating volume {name}, version {new_version} from {source}")
     jig.api.volumes.update(name, content={"type": "files", "source_prefix": remote_prefix})

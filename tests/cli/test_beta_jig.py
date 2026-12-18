@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import json
+import asyncio
 import subprocess
 from types import SimpleNamespace
 from typing import Any, cast
@@ -595,7 +596,14 @@ class TestBetaJigVolumes:
         respx_mock.get("/v1/deployments/storage/volumes/shared").mock(
             return_value=httpx.Response(200, json=_volume_api_body("shared", current_version=3, content=content))
         )
-        copy_r = respx_mock.post("/v1/storage/copy").mock(return_value=httpx.Response(copy_status, json={}))
+        uploading = asyncio.Event()
+
+        async def copy(_request: httpx.Request) -> httpx.Response:
+            # files are copied while others upload, not before
+            await asyncio.wait_for(uploading.wait(), timeout=5)
+            return httpx.Response(copy_status, json={})
+
+        copy_r = respx_mock.post("/v1/storage/copy").mock(side_effect=copy)
         patch_r = respx_mock.patch("/v1/deployments/storage/volumes/shared").mock(
             return_value=httpx.Response(200, json=_volume_api_body("shared", current_version=4))
         )
@@ -607,6 +615,10 @@ class TestBetaJigVolumes:
                 pass
 
             async def upload_files(self, source: Path, prefix: str) -> None:
+                uploading.set()
+                if copy_status != 200:
+                    # still uploading when the copy fails
+                    await asyncio.sleep(3600)
                 uploaded.append((source, prefix))
 
         with patch.object(_jig_mod, "Uploader", _FakeUploader):
@@ -629,7 +641,7 @@ class TestBetaJigVolumes:
             assert patch_r.called
             assert result.exit_code == 0
         else:
-            # a file that cannot be carried over fails the update before anything is uploaded
+            # a file that cannot be carried over fails the update, and ends the upload there
             assert uploaded == []
             assert not patch_r.called
             assert result.exit_code == 1
