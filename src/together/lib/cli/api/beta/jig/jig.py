@@ -1688,38 +1688,57 @@ def _unreplaced(names: list[str], uploads: set[str]) -> list[str]:
     ]
 
 
-async def _copy_unchanged_files(jig: Jig, volume: Volume, uploads: set[str], remote_prefix: str) -> None:
-    """Carry the files of the volume's current version that the files named uploads do not replace over to remote_prefix.
+async def _copy_and_upload(jig: Jig, volume: Volume, source: Path, uploads: set[str], remote_prefix: str) -> None:
+    """Put under remote_prefix the files of source, named uploads, and the files of the volume's current version that they do not replace.
 
-    Object storage copies them server-side, so they are not uploaded again.
+    Object storage copies server-side the files it already has: the ones that stay, and the ones of source whose
+    content the current version holds under any name. Only the rest are uploaded.
     """
     content = volume.content
-    if not content or not content.files:
-        return
+    # the files of the current version, each with the hash of its content if it was uploaded with one
+    hashes = {f.name: getattr(f, "content_hash", None) for f in (content and content.files) or [] if f.name}
     # a version that failed to sync lists only the files that made it
-    if _status_of(volume)[0] == "failed":
+    if hashes and _status_of(volume)[0] == "failed":
         console.print("\N{WARNING SIGN}  The current version failed to sync: none of its files are kept")
-        return
+        hashes = {}
     # file names are relative to the source prefix, which the API leaves out when it is empty
-    current_prefix = content.source_prefix or ""
-    names = _unreplaced([f.name for f in content.files if f.name], uploads)
-    if not names:
-        return
+    current_prefix = (content and content.source_prefix) or ""
+    kept = _unreplaced(list(hashes), uploads)
+    if kept:
+        console.print(f"\N{INFORMATION SOURCE} Keeping {len(kept)} unchanged files from the current version")
+    by_hash = {content_hash: name for name, content_hash in hashes.items() if content_hash}
+    already_stored: list[str] = []
 
-    console.print(f"\N{INFORMATION SOURCE} Keeping {len(names)} unchanged files from the current version")
     limit = asyncio.Semaphore(_COPY_CONCURRENCY)
     async with _async_twin(jig.together) as client:
 
-        async def copy(name: str) -> None:
+        async def copy(name: str, destination: str) -> None:
             async with limit:
                 await client.post(
                     "/v1/storage/copy",
-                    body={"source": posixpath.join(current_prefix, name), "destination": f"{remote_prefix}/{name}"},
+                    body={"source": posixpath.join(current_prefix, name), "destination": destination},
                     cast_to=httpx.Response,
                     options={"timeout": _COPY_TIMEOUT},
                 )
 
-        await asyncio.gather(*map(copy, names))
+        async def stored(remote_path: str, content_hash: str) -> bool:
+            if content_hash not in by_hash:
+                return False
+            await copy(by_hash[content_hash], remote_path)
+            already_stored.append(remote_path)
+            return True
+
+        # the files that stay are copied while the new ones are hashed and uploaded: when one of these
+        # fails, the event loop cancels the rest on its way out
+        await asyncio.gather(
+            *(copy(name, f"{remote_prefix}/{name}") for name in kept),
+            Uploader(jig.together, stored).upload_files(source, remote_prefix),
+        )
+    if already_stored:
+        console.print(
+            f"\N{INFORMATION SOURCE} {len(already_stored)} of the {len(uploads)} files were already in the "
+            "current version and were not uploaded again"
+        )
 
 
 def volumes_update(jig: Jig, name: str, source: Path) -> None:
@@ -1729,7 +1748,7 @@ def volumes_update(jig: Jig, name: str, source: Path) -> None:
         raise JigError(f"No files found in {source}")
 
     try:
-        volume = jig.api.volumes.retrieve(name)
+        volume = jig.api.volumes.retrieve(name, extra_query={"content_hashes": True})
     except NotFoundError:
         raise JigError(f"Volume {name} not found") from None
 
@@ -1744,16 +1763,8 @@ def volumes_update(jig: Jig, name: str, source: Path) -> None:
     new_version = version + 1
     remote_prefix = f"{name}/{new_version}"
 
-    async def copy_and_upload() -> None:
-        # the files that stay are copied while the new ones upload: when either fails, the event loop
-        # cancels the other on its way out
-        await asyncio.gather(
-            _copy_unchanged_files(jig, volume, uploads, remote_prefix),
-            Uploader(jig.together).upload_files(source, remote_prefix),
-        )
-
     console.print(f"\N{INFORMATION SOURCE} Uploading files for volume {name}")
-    _asyncio_run_upload(copy_and_upload())
+    _asyncio_run_upload(_copy_and_upload(jig, volume, source, uploads, remote_prefix))
 
     console.print(f"\N{INFORMATION SOURCE} Updating volume {name}, version {new_version} from {source}")
     jig.api.volumes.update(name, content={"type": "files", "source_prefix": remote_prefix})

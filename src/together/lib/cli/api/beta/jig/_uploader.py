@@ -7,10 +7,11 @@ import sys
 import time
 import asyncio
 import itertools
-from typing import Any
+from typing import Any, Callable, Awaitable
 from pathlib import Path
 
 import httpx
+import xxhash
 from rich import print as rich_print
 
 from together import Together
@@ -27,6 +28,9 @@ MAX_UPLOAD_RETRIES = 3
 # How many part-sized chunks to read ahead beyond the in-flight uploads
 READ_AHEAD_CHUNKS = int(os.getenv("TOGETHER_UPLOAD_READ_AHEAD", "10"))
 MAX_IN_MEMORY_CHUNKS = UPLOAD_CONCURRENCY_LIMIT + READ_AHEAD_CHUNKS
+# How many files are hashed at once. A disk is read far faster than a network is written to, so
+# more would add load without the uploads starting any sooner
+HASH_CONCURRENCY_LIMIT = 2
 
 
 # --- File upload ---
@@ -43,6 +47,15 @@ def local_files(source_path: Path) -> dict[str, Path]:
     return {path.relative_to(source_path).as_posix(): path for path in source_path.rglob("*") if path.is_file()}
 
 
+def content_hash(path: Path) -> str:
+    """The hash that a file is uploaded with, by which a later upload can tell that storage already has its content."""
+    digest, buffer = xxhash.xxh3_128(), memoryview(bytearray(1024 * 1024))
+    with open(path, "rb", buffering=0) as f:
+        while size := f.readinto(buffer):
+            digest.update(buffer[:size])
+    return f"xxh3-128:{digest.hexdigest()}"
+
+
 class Uploader:
     """Helper to handle file upload"""
 
@@ -50,8 +63,11 @@ class Uploader:
     multipart_threshold = MULTIPART_THRESHOLD_MB * 1024 * 1024
     spinner_chars = "|/-\\"
 
-    def __init__(self, client: Together) -> None:
+    def __init__(self, client: Together, stored: Callable[[str, str], Awaitable[bool]] | None = None) -> None:
         self.client = client
+        # asked about each file once it is hashed, with its remote path and content hash: puts the file
+        # there and returns True if storage already has that content, and the file is then not uploaded
+        self.stored = stored
         # progress
         self.start_time = time.time()
         self.completed_files = 0
@@ -64,6 +80,7 @@ class Uploader:
         self.spinner_iter = itertools.cycle("|/-\\")
         # these will be set in upload_files when event loop is running
         self.semaphore: asyncio.Semaphore
+        self.hash_semaphore: asyncio.Semaphore
         # caps how many part-sized chunks are held in memory at once, globally
         self.memory_semaphore: asyncio.Semaphore
         self.progress_lock: asyncio.Lock
@@ -118,6 +135,7 @@ class Uploader:
         """Upload all files from source directory with progress tracking"""
         # these require a running event loop
         self.semaphore = asyncio.Semaphore(UPLOAD_CONCURRENCY_LIMIT)
+        self.hash_semaphore = asyncio.Semaphore(HASH_CONCURRENCY_LIMIT)
         self.memory_semaphore = asyncio.Semaphore(MAX_IN_MEMORY_CHUNKS)
         self.progress_lock = asyncio.Lock()
         files_to_upload: list[tuple[Path, str, int]] = [
@@ -145,6 +163,13 @@ class Uploader:
         rich_print(f"\n\N{CHECK MARK} Upload completed in {elapsed_time:.1f} seconds")
 
     async def upload_file_with_retry(self, file_path: Path, remote_path: str, file_size: int) -> None:
+        # files are hashed while others upload, largest first
+        async with self.hash_semaphore:
+            file_hash = await asyncio.to_thread(content_hash, file_path)
+        if self.stored and await self.stored(remote_path, file_hash):
+            await self.increment_progress(file_size, remote_path, file_complete=True)
+            return
+
         for attempt in range(MAX_UPLOAD_RETRIES):
             # Snapshot progress before attempt
             async with self.progress_lock:
@@ -152,9 +177,9 @@ class Uploader:
 
             try:
                 if file_size >= self.multipart_threshold:
-                    await self._upload_file_multipart(file_path, remote_path, file_size)
+                    await self._upload_file_multipart(file_path, remote_path, file_size, file_hash)
                 else:
-                    await self._upload_file_simple(file_path, remote_path, file_size)
+                    await self._upload_file_simple(file_path, remote_path, file_size, file_hash)
                 return
             except Exception as e:
                 # Rollback to snapshot on failure
@@ -171,12 +196,13 @@ class Uploader:
         file_path: Path,
         remote_path: str,
         file_size: int,
+        file_hash: str,
     ) -> None:
         """Upload a single file using simple upload"""
         async with self.semaphore:
             response = self.client._client.post(
                 "/v1/storage/upload-request",
-                json={"filename": remote_path},
+                json={"filename": remote_path, "content_hash": file_hash},
                 headers=self.client.auth_headers,
             )
             response.raise_for_status()
@@ -201,13 +227,14 @@ class Uploader:
         file_path: Path,
         remote_path: str,
         file_size: int,
+        file_hash: str,
     ) -> None:
         """Upload a file using multipart upload"""
         parts_count = (file_size + self.chunk_size - 1) // self.chunk_size
 
         response = self.client._client.post(
             "/v1/storage/multipart/init",
-            json={"filename": remote_path, "parts_count": parts_count},
+            json={"filename": remote_path, "parts_count": parts_count, "content_hash": file_hash},
             headers=self.client.auth_headers,
         )
         response.raise_for_status()
