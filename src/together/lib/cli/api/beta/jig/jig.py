@@ -1696,6 +1696,10 @@ async def _copy_unchanged_files(jig: Jig, volume: Volume, uploads: set[str], rem
     content = volume.content
     if not content or not content.files:
         return
+    # a version that failed to sync lists only the files that made it
+    if _status_of(volume)[0] == "failed":
+        console.print("\N{WARNING SIGN}  The current version failed to sync: none of its files are kept")
+        return
     # file names are relative to the source prefix, which the API leaves out when it is empty
     current_prefix = content.source_prefix or ""
     names = _unreplaced([f.name for f in content.files if f.name], uploads)
@@ -1729,15 +1733,15 @@ def volumes_update(jig: Jig, name: str, source: Path) -> None:
     except NotFoundError:
         raise JigError(f"Volume {name} not found") from None
 
-    # a version that is still syncing, or failed to, lists only some of its files
-    status, message = _status_of(volume)
-    if status != "ready":
-        detail = f" ({message})" if message else ""
+    # the API does not update a volume whose current version is still syncing: stop before uploading
+    version = volume.current_version or 0
+    if _status_of(volume)[0] in ("pending", "syncing"):
         raise JigError(
-            f"The current version of volume {name} is {status}{detail}: an update keeps its files, so it has to be ready"
+            f"Volume {name} version {version} is still syncing. Wait for it to finish, then update again. "
+            f"Check status with: jig volumes describe --name {name}"
         )
 
-    new_version = (volume.current_version or 0) + 1
+    new_version = version + 1
     remote_prefix = f"{name}/{new_version}"
 
     async def copy_and_upload() -> None:

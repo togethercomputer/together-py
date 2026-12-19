@@ -737,8 +737,8 @@ class TestBetaJigVolumes:
         assert result.exit_code == 0
 
     @pytest.mark.respx(base_url=base_url, assert_all_called=False)
-    @pytest.mark.parametrize("status", ["pending", "syncing", "failed"])
-    def test_update_needs_a_ready_current_version(
+    @pytest.mark.parametrize("status", ["pending", "syncing"])
+    def test_update_waits_for_a_sync_in_progress(
         self, respx_mock: MockRouter, tmp_path: Path, cli_runner: CliRunner, status: str
     ) -> None:
         _write_jig_project(tmp_path)
@@ -746,7 +746,6 @@ class TestBetaJigVolumes:
         src.mkdir()
         (src / "b.bin").write_bytes(b"\0")
 
-        # a version that is not ready lists only the files synced so far
         content = {"type": "files", "source_prefix": "vol-id-1/3", "files": [{"name": "a.bin"}]}
         respx_mock.get("/v1/deployments/storage/volumes/shared").mock(
             return_value=httpx.Response(
@@ -764,11 +763,56 @@ class TestBetaJigVolumes:
                     ["beta", "jig", "volumes", "update", "--name", "shared", "--source", str(src)],
                 )
 
+        # the API would refuse the update at the end, so nothing is uploaded for it
         assert not copy_r.called
         assert not uploader.called
         assert not patch_r.called
         assert result.exit_code == 1
-        assert f"is {status}" in result.output
+        output = " ".join(result.output.split())  # the console wraps long lines
+        assert "version 3 is still syncing. Wait for it to finish, then update again." in output
+
+    @pytest.mark.respx(base_url=base_url, assert_all_called=False)
+    def test_update_keeps_nothing_from_a_failed_sync(
+        self, respx_mock: MockRouter, tmp_path: Path, cli_runner: CliRunner
+    ) -> None:
+        _write_jig_project(tmp_path)
+        src = tmp_path / "newsrc"
+        src.mkdir()
+        (src / "b.bin").write_bytes(b"\0")
+
+        # a version that failed to sync lists only the files that made it
+        content = {"type": "files", "source_prefix": "vol-id-1/3", "files": [{"name": "a.bin"}]}
+        respx_mock.get("/v1/deployments/storage/volumes/shared").mock(
+            return_value=httpx.Response(
+                200, json=_volume_api_body("shared", current_version=3, content=content, status="failed")
+            )
+        )
+        copy_r = respx_mock.post("/v1/storage/copy").mock(return_value=httpx.Response(200, json={}))
+        patch_r = respx_mock.patch("/v1/deployments/storage/volumes/shared").mock(
+            return_value=httpx.Response(200, json=_volume_api_body("shared", current_version=4))
+        )
+
+        uploaded: list[tuple[Path, str]] = []
+
+        class _FakeUploader:
+            def __init__(self, _client: object) -> None:
+                pass
+
+            async def upload_files(self, source: Path, prefix: str) -> None:
+                uploaded.append((source, prefix))
+
+        with patch.object(_jig_mod, "Uploader", _FakeUploader):
+            with _chdir(tmp_path):
+                result = cli_runner.invoke(
+                    ["beta", "jig", "volumes", "update", "--name", "shared", "--source", str(src)],
+                )
+
+        assert not copy_r.called
+        assert uploaded == [(src, "shared/4")]
+        patch_body = json.loads(cast(Call, patch_r.calls[0]).request.content.decode())
+        assert patch_body["content"] == {"type": "files", "source_prefix": "shared/4"}
+        assert result.exit_code == 0
+        assert "none of its files are kept" in " ".join(result.output.split())
 
 
 _MODEL_MOUNT_PYPROJECT = f"""[project]
