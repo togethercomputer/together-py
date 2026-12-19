@@ -100,7 +100,7 @@ _ENGINE_HELP = [
     "        grpc: true             or a grpc.health.v1 Check of the whole server",
     "        grpc_service           or a grpc.health.v1 Check of this service, e.g. inference.Engine",
     "        failure_threshold_seconds  10-3600: how long the check may keep failing",
-    "      termination_grace_period_seconds  1-3600: time to exit after SIGTERM (also TOGETHER_TERMINATION_GRACE_SECONDS)",
+    "      termination_grace_period_seconds  30-3600: time to stop, from 10 s before SIGTERM (also TOGETHER_TERMINATION_GRACE_SECONDS)",
     "    metrics:              optional; Prometheus scrapes the engine only when set",
     "      port                1024-65535, not 8991; default 8990 (also TOGETHER_METRICS_PORT)",
     "      path                default /metrics",
@@ -109,7 +109,8 @@ _ENGINE_HELP = [
     "The engine serves the OpenAI routes and its health checks on TOGETHER_HTTP_PORT (8990),",
     "with the model's weights at TOGETHER_MODEL_PATH (/data/model). Each check runs every",
     "10 s and must answer within 10 s. Exec the server rather than wrapping it in a shell,",
-    "so it receives SIGTERM.",
+    "so it receives SIGTERM. On stop the platform runs the image's sleep for 10 s while the",
+    "router stops sending requests, then sends SIGTERM.",
     "Save unchanged, or quit without saving, to cancel.",
 ]
 
