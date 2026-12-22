@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+import math
 from uuid import uuid4
-from typing import Any, Iterable, cast
+from typing import Any, Mapping, Iterable, cast
 from dataclasses import dataclass
 
 from .._loop import LoopGate, on_client_loop
@@ -17,6 +18,17 @@ from ...types.post_training.model_input_param import ModelInput
 from ...types.post_training.operation_sample_params import OperationSampleParams
 
 
+def _validate_capture_params(params: Mapping[str, object]) -> None:
+    """Reject greedy or truncated distributions before submitting a stability capture."""
+    temperature = params.get("temperature", 1.0)
+    if isinstance(temperature, bool) or not isinstance(temperature, (int, float)) or not 1e-6 < temperature < math.inf:
+        raise ValueError("capture_stability_info requires a finite temperature greater than 1e-6.")
+    if params.get("top_p", 1) != 1 or params.get("top_k", -1) != -1:
+        raise ValueError(
+            "capture_stability_info requires untruncated sampling. Leave top_p unset or 1 and top_k unset or -1."
+        )
+
+
 async def _submit_sample_batch(
     session: SessionClient,
     *,
@@ -26,8 +38,11 @@ async def _submit_sample_batch(
     prompt_logprobs: bool | None = None,
     topk_prompt_logprobs: int | None = None,
     return_routed_experts: bool | None = None,
+    capture_stability_info: bool | None = None,
 ) -> SampleOperation:
     """POST a sample operation without waiting for it."""
+    if capture_stability_info and sampling_params is not None:
+        _validate_capture_params(sampling_params)
     body: dict[str, Any] = {
         "model_inputs": [
             coerce_model_input(model_input, f"prompts[{index}]") for index, model_input in enumerate(model_inputs)
@@ -43,6 +58,8 @@ async def _submit_sample_batch(
         body["topk_prompt_logprobs"] = topk_prompt_logprobs
     if return_routed_experts is not None:
         body["return_routed_experts"] = return_routed_experts
+    if capture_stability_info is not None:
+        body["capture_stability_info"] = capture_stability_info
 
     body, large_payload_id = await prepare_operation_body(
         session._client,
@@ -60,6 +77,7 @@ async def _submit_sample_batch(
         prompt_logprobs=body.get("prompt_logprobs", omit),
         topk_prompt_logprobs=body.get("topk_prompt_logprobs", omit),
         return_routed_experts=body.get("return_routed_experts", omit),
+        capture_stability_info=body.get("capture_stability_info", omit),
         extra_body=extra_body,
     )
 
@@ -78,6 +96,16 @@ def _prompt_logprobs_from_results(results: Iterable[SampleResult]) -> list[list[
 
 @dataclass(frozen=True)
 class Generator:
+    """Sample from a training session.
+
+    Set ``capture_stability_info=True`` on a sampling call to use Score Centering.
+    On supported models with a trainer, each sequence returns a ``capture_key``
+    for its ``StabilityInfoSegment`` and logprobs at the sampling temperature.
+    Pass these logprobs unchanged to the trainer. Use the same temperature
+    for every sequence in a training request, for example ``temperature=0.7``.
+    Leave ``top_p`` and ``top_k`` unset or use ``top_p=1`` and ``top_k=-1``.
+    """
+
     _session: SessionClient
 
     @property
@@ -97,6 +125,7 @@ class Generator:
         prompt_logprobs: bool | None = None,
         topk_prompt_logprobs: int | None = None,
         return_routed_experts: bool | None = None,
+        capture_stability_info: bool | None = None,
         timeout: float | None = DEFAULT_OPERATION_TIMEOUT,
         interval: float = DEFAULT_OPERATION_INTERVAL,
     ) -> SampleResult:
@@ -108,6 +137,7 @@ class Generator:
                 prompt_logprobs=prompt_logprobs,
                 topk_prompt_logprobs=topk_prompt_logprobs,
                 return_routed_experts=return_routed_experts,
+                capture_stability_info=capture_stability_info,
                 timeout=timeout,
                 interval=interval,
             )
@@ -123,6 +153,7 @@ class Generator:
         prompt_logprobs: bool | None = None,
         topk_prompt_logprobs: int | None = None,
         return_routed_experts: bool | None = None,
+        capture_stability_info: bool | None = None,
         timeout: float | None = DEFAULT_OPERATION_TIMEOUT,
         interval: float = DEFAULT_OPERATION_INTERVAL,
     ) -> SampleResult:
@@ -133,6 +164,7 @@ class Generator:
             prompt_logprobs=prompt_logprobs,
             topk_prompt_logprobs=topk_prompt_logprobs,
             return_routed_experts=return_routed_experts,
+            capture_stability_info=capture_stability_info,
             timeout=timeout,
             interval=interval,
         )
@@ -147,6 +179,7 @@ class Generator:
         prompt_logprobs: bool | None = None,
         topk_prompt_logprobs: int | None = None,
         return_routed_experts: bool | None = None,
+        capture_stability_info: bool | None = None,
         timeout: float | None = DEFAULT_OPERATION_TIMEOUT,
         interval: float = DEFAULT_OPERATION_INTERVAL,
     ) -> list[SampleResult]:
@@ -158,6 +191,7 @@ class Generator:
                 prompt_logprobs=prompt_logprobs,
                 topk_prompt_logprobs=topk_prompt_logprobs,
                 return_routed_experts=return_routed_experts,
+                capture_stability_info=capture_stability_info,
                 timeout=timeout,
                 interval=interval,
             )
@@ -173,6 +207,7 @@ class Generator:
         prompt_logprobs: bool | None = None,
         topk_prompt_logprobs: int | None = None,
         return_routed_experts: bool | None = None,
+        capture_stability_info: bool | None = None,
         timeout: float | None = DEFAULT_OPERATION_TIMEOUT,
         interval: float = DEFAULT_OPERATION_INTERVAL,
     ) -> list[SampleResult]:
@@ -184,6 +219,7 @@ class Generator:
             prompt_logprobs=prompt_logprobs,
             topk_prompt_logprobs=topk_prompt_logprobs,
             return_routed_experts=return_routed_experts,
+            capture_stability_info=capture_stability_info,
         )
         result = await self._session._submit_and_wait(
             operation,

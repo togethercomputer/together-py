@@ -22,6 +22,16 @@ class OperationSampleParams(TypedDict, total=False):
     changed request bodies.
     """
 
+    capture_stability_info: bool
+    """
+    Capture stability information for Score Centering on a supported model with a
+    trainer. The returned `logprobs` and the capture use the sampling temperature.
+    Pass each sequence's `capture_key` and `logprobs` unchanged to Score Centering.
+    Use the same sampling temperature for all sequences in a training request,
+    for example `temperature=0.7`. Leave `top_p` and `top_k` unset or use
+    `top_p=1` and `top_k=-1`.
+    """
+
     num_samples: int
     """Number of completions to generate per prompt"""
 

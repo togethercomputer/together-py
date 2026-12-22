@@ -9,7 +9,7 @@ from .._loop import LoopGate, on_client_loop
 from .session import SessionClient
 from ..._types import Omit, omit
 from .._arrays import coerce_sample, coerce_gradient
-from .._losses import CUSTOM_FORWARD_BACKWARD_INPUTS, InputSpec, validate_sample, validate_loss_config
+from .._losses import CUSTOM_FORWARD_BACKWARD_INPUTS, LossSpec, InputSpec, validate_sample, validate_loss_config
 from .._payloads import prepare_operation_body, resolve_result_payload
 from .._operations import DEFAULT_OPERATION_TIMEOUT, DEFAULT_OPERATION_INTERVAL
 from .._request_types import Sample, LossConfig
@@ -52,10 +52,19 @@ def _coerce_batch(samples: Iterable[Sample], inputs: InputSpec) -> list[Sample]:
     from either names the same sample.
     """
     batch: list[Sample] = []
+    score_centering = isinstance(inputs, LossSpec) and inputs.wire_type == "LOSS_TYPE_SCORE_CENTERING"
     for index, sample in enumerate(samples):
         label = f"samples[{index}]"
         coerced = coerce_sample(sample, label)
         validate_sample(coerced, inputs, label=label)
+        if score_centering or "stability_info_segments" in coerced:
+            # Materialize once so validating the count doesn't consume a generator before serialization.
+            segments = list(coerced.get("stability_info_segments", ()))
+            if score_centering and not 1 <= len(segments) <= 1024:
+                raise ValueError(f"{label}.stability_info_segments must contain 1 to 1024 entries for Score Centering")
+            if segments and not score_centering:
+                raise ValueError(f"{label}.stability_info_segments is only valid for LOSS_TYPE_SCORE_CENTERING")
+            coerced["stability_info_segments"] = segments
         batch.append(coerced)
     return batch
 

@@ -246,6 +246,14 @@ class TestOperations:
                     "clip_high_threshold": 1.2,
                     "clip_low_threshold": 0.8,
                 },
+                "score_centering_params": {
+                    "importance_weighting": "SCORE_CENTERING_IMPORTANCE_WEIGHTING_NONE",
+                    "kl_coeff": 0.03,
+                    "kl_estimator": "SCORE_CENTERING_KL_ESTIMATOR_K3",
+                    "mis_high": 5,
+                    "mis_low": 0.5,
+                    "tis_clip": 2,
+                },
             },
             samples=[
                 {
@@ -259,7 +267,14 @@ class TestOperations:
                         }
                     },
                     "model_input": {"chunks": [{"encoded_text": {"tokens": [123, 456, 789]}}]},
-                    "routed_experts_key": "routing/._.K--w2k.1v/fe91bd231a9ad9bd2aada37aa7ccc3d3.8840",
+                    "routed_experts_key": "x",
+                    "stability_info_segments": [
+                        {
+                            "key": "key",
+                            "offset": 12,
+                            "length": 512,
+                        }
+                    ],
                 }
             ],
             idempotency_key="Idempotency-Key",
@@ -762,6 +777,7 @@ class TestOperations:
             session_id="session_id",
             model_inputs=[{"chunks": [{"encoded_text": {"tokens": [123, 456, 789]}}]}],
             idempotency_key="Idempotency-Key",
+            capture_stability_info=False,
             num_samples=1,
             prompt_logprobs=False,
             return_routed_experts=False,
@@ -1087,6 +1103,14 @@ class TestAsyncOperations:
                     "clip_high_threshold": 1.2,
                     "clip_low_threshold": 0.8,
                 },
+                "score_centering_params": {
+                    "importance_weighting": "SCORE_CENTERING_IMPORTANCE_WEIGHTING_NONE",
+                    "kl_coeff": 0.03,
+                    "kl_estimator": "SCORE_CENTERING_KL_ESTIMATOR_K3",
+                    "mis_high": 5,
+                    "mis_low": 0.5,
+                    "tis_clip": 2,
+                },
             },
             samples=[
                 {
@@ -1100,7 +1124,14 @@ class TestAsyncOperations:
                         }
                     },
                     "model_input": {"chunks": [{"encoded_text": {"tokens": [123, 456, 789]}}]},
-                    "routed_experts_key": "routing/._.K--w2k.1v/fe91bd231a9ad9bd2aada37aa7ccc3d3.8840",
+                    "routed_experts_key": "x",
+                    "stability_info_segments": [
+                        {
+                            "key": "key",
+                            "offset": 12,
+                            "length": 512,
+                        }
+                    ],
                 }
             ],
             idempotency_key="Idempotency-Key",
@@ -1603,6 +1634,7 @@ class TestAsyncOperations:
             session_id="session_id",
             model_inputs=[{"chunks": [{"encoded_text": {"tokens": [123, 456, 789]}}]}],
             idempotency_key="Idempotency-Key",
+            capture_stability_info=False,
             num_samples=1,
             prompt_logprobs=False,
             return_routed_experts=False,

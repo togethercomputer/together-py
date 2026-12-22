@@ -13,7 +13,7 @@ class RuntimeInfo(BaseModel):
     """Runtime information derived from the deployment's configuration."""
 
     engine_type: Optional[str] = FieldInfo(alias="engineType", default=None)
-    """Serving engine, such as `vllm`, `trtllm`, or `sglang`."""
+    """Serving engine type."""
 
     engine_version: Optional[str] = FieldInfo(alias="engineVersion", default=None)
     """Version of the serving engine."""

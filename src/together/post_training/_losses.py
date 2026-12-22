@@ -140,6 +140,10 @@ LOSS_SPECS: Mapping[LossType, LossSpec] = types.MappingProxyType(
             "LOSS_TYPE_DRO",
             params_key="dro_params",
         ),
+        "LOSS_TYPE_SCORE_CENTERING": _make_spec(
+            "LOSS_TYPE_SCORE_CENTERING",
+            params_key="score_centering_params",
+        ),
     }
 )
 

@@ -646,6 +646,7 @@ class OperationsResource(SyncAPIResource):
         *,
         model_inputs: Iterable[ModelInput],
         idempotency_key: str,
+        capture_stability_info: bool | Omit = omit,
         num_samples: int | Omit = omit,
         prompt_logprobs: bool | Omit = omit,
         return_routed_experts: bool | Omit = omit,
@@ -669,6 +670,13 @@ class OperationsResource(SyncAPIResource):
 
           idempotency_key: Required key that makes retries return the original operation; use a new key for
               changed request bodies.
+
+          capture_stability_info: Capture stability information for Score Centering on a supported model with a
+              trainer. The returned `logprobs` and the capture use the sampling temperature.
+              Pass each sequence's `capture_key` and `logprobs` unchanged to Score Centering.
+              Use the same sampling temperature for all sequences in a training request,
+              for example `temperature=0.7`. Leave `top_p` and `top_k` unset or use
+              `top_p=1` and `top_k=-1`.
 
           num_samples: Number of completions to generate per prompt
 
@@ -701,6 +709,7 @@ class OperationsResource(SyncAPIResource):
             body=maybe_transform(
                 {
                     "model_inputs": model_inputs,
+                    "capture_stability_info": capture_stability_info,
                     "num_samples": num_samples,
                     "prompt_logprobs": prompt_logprobs,
                     "return_routed_experts": return_routed_experts,
@@ -1365,6 +1374,7 @@ class AsyncOperationsResource(AsyncAPIResource):
         *,
         model_inputs: Iterable[ModelInput],
         idempotency_key: str,
+        capture_stability_info: bool | Omit = omit,
         num_samples: int | Omit = omit,
         prompt_logprobs: bool | Omit = omit,
         return_routed_experts: bool | Omit = omit,
@@ -1388,6 +1398,13 @@ class AsyncOperationsResource(AsyncAPIResource):
 
           idempotency_key: Required key that makes retries return the original operation; use a new key for
               changed request bodies.
+
+          capture_stability_info: Capture stability information for Score Centering on a supported model with a
+              trainer. The returned `logprobs` and the capture use the sampling temperature.
+              Pass each sequence's `capture_key` and `logprobs` unchanged to Score Centering.
+              Use the same sampling temperature for all sequences in a training request,
+              for example `temperature=0.7`. Leave `top_p` and `top_k` unset or use
+              `top_p=1` and `top_k=-1`.
 
           num_samples: Number of completions to generate per prompt
 
@@ -1420,6 +1437,7 @@ class AsyncOperationsResource(AsyncAPIResource):
             body=await async_maybe_transform(
                 {
                     "model_inputs": model_inputs,
+                    "capture_stability_info": capture_stability_info,
                     "num_samples": num_samples,
                     "prompt_logprobs": prompt_logprobs,
                     "return_routed_experts": return_routed_experts,

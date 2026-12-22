@@ -58,7 +58,9 @@ from ..types.post_training.encoded_text_chunk_param import EncodedTextChunk
 from ..types.post_training.cross_entropy_loss_params import CrossEntropyLossParams
 from ..types.post_training.training_checkpoint_result import TrainingCheckpointResult
 from ..types.post_training.inference_checkpoint_result import InferenceCheckpointResult
+from ..types.post_training.score_centering_loss_params import ScoreCenteringLossParams
 from ..types.post_training.model_resource_create_params import ComputeConfig
+from ..types.post_training.stability_info_segment_param import StabilityInfoSegment
 from ..types.post_training.custom_forward_backward_result import CustomForwardBackwardResult
 from ..types.post_training.operation_custom_forward_backward_params import Gradient
 
@@ -103,6 +105,8 @@ __all__ = [
     "DppoLossParams",
     "CispoLossParams",
     "DroLossParams",
+    "ScoreCenteringLossParams",
+    "StabilityInfoSegment",
     "CrossEntropyLossParams",
     "TensorData",
     "Session",

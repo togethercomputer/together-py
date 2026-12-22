@@ -11,6 +11,7 @@ from .dppo_loss_params import DppoLossParams
 from .grpo_loss_params import GrpoLossParams
 from .cispo_loss_params import CispoLossParams
 from .cross_entropy_loss_params import CrossEntropyLossParams
+from .score_centering_loss_params import ScoreCenteringLossParams
 
 __all__ = ["LossConfig"]
 
@@ -32,3 +33,9 @@ class LossConfig(TypedDict, total=False):
     grpo_params: GrpoLossParams
 
     ppo_params: PpoLossParams
+
+    score_centering_params: ScoreCenteringLossParams
+    """Parameters for Score Centering loss.
+
+    Only valid when `type` is `LOSS_TYPE_SCORE_CENTERING`.
+    """

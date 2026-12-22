@@ -23,8 +23,26 @@ class SampledSequence(BaseModel):
     tokens: List[Union[str, int]]
     """Generated token IDs"""
 
+    capture_key: Optional[str] = None
+    """
+    Names everything captured while generating this sequence: its MoE routing (with
+    `return_routed_experts`), stability information (with `capture_stability_info`),
+    or both. Present whenever anything was captured, and equal to
+    `routed_experts_key` whenever routing was. Treat it as opaque and relay it
+    unchanged: when the sequence's `routed_experts_key` is present, in
+    `TrainingSample.routed_experts_key` to replay this sequence's expert selection
+    during training; when stability information was captured, in a
+    `TrainingSample.stability_info_segments` entry to train with
+    LOSS_TYPE_SCORE_CENTERING against the distribution this sequence was sampled
+    from.
+    """
+
     logprobs: Optional[List[float]] = None
-    """Log probabilities for each generated token"""
+    """Log probabilities for each generated token.
+
+    With `capture_stability_info` enabled, these use the sampling temperature.
+    Otherwise they use temperature 1.
+    """
 
     routed_experts_key: Optional[str] = None
     """Opaque key for reusing this sequence's expert selections during training.

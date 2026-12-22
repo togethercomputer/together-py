@@ -313,7 +313,7 @@ class TestBetaJigBuild:
 def _image_jig_config(tmp_path: Path) -> Any:
     with patch.object(_jig_mod.Config, "__post_init__", _noop_config_post_init):
         return _jig_mod.Config(
-            model_name=_DEPLOY_NAME,
+            name=_DEPLOY_NAME,
             image=_jig_mod.ImageConfig(),
             deploy=_jig_mod.DeployConfig(),
             _path=tmp_path / "pyproject.toml",

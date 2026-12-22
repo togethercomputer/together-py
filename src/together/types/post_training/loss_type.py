@@ -13,4 +13,5 @@ LossType: TypeAlias = Literal[
     "LOSS_TYPE_CISPO",
     "LOSS_TYPE_DRO",
     "LOSS_TYPE_DPPO",
+    "LOSS_TYPE_SCORE_CENTERING",
 ]

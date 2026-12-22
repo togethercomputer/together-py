@@ -24,6 +24,7 @@ from together.post_training import (
     SampleResult,
     SessionClient,
     WandbMetadata,
+    SamplingParams,
     ModelInputChunk,
     OptimStepResult,
     SessionMetadata,
@@ -31,6 +32,7 @@ from together.post_training import (
     WeightsSyncResult,
     TrainingCheckpoint,
     InferenceCheckpoint,
+    StabilityInfoSegment,
     ForwardBackwardResult,
     TrainingCheckpointResult,
     InferenceCheckpointResult,
@@ -769,6 +771,59 @@ def _policy_sample(*, reference_logprobs: bool = False) -> Sample:
     )
 
 
+@pytest.mark.parametrize(
+    ("capture", "params"),
+    [(True, {}), (True, {"temperature": 1.0}), (True, {"temperature": 1.5}), (False, {"temperature": 0, "top_p": 0.9})],
+)
+def test_sample_preserves_temperature(monkeypatch: pytest.MonkeyPatch, capture: bool, params: SamplingParams) -> None:
+    patch_wait(monkeypatch, SimpleNamespace(results=[SampleResult(policy_segments=[], sequences=[])]))
+    client = FakeClient()
+    session = _make_session(client)
+    session.generator.sample(_small_sample()["model_input"], sampling_params=params, capture_stability_info=capture)
+    assert client.post_training.operations.last_call is not None
+    _, _, kwargs = client.post_training.operations.last_call
+    assert kwargs["sampling_params"] == params
+    session.stop()
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"temperature": 0},
+        {"temperature": True},
+        {"temperature": None},
+        {"temperature": "0.7"},
+        {"temperature": 1e-6},
+        {"temperature": float("inf")},
+        {"temperature": float("nan")},
+        {"top_p": 0.9},
+        {"top_k": 10},
+    ],
+)
+def test_capture_rejects_unsupported_sampling(params: SamplingParams) -> None:
+    client = FakeClient()
+    session = _make_session(client)
+    with pytest.raises(ValueError, match="capture_stability_info"):
+        session.generator.sample(_small_sample()["model_input"], sampling_params=params, capture_stability_info=True)
+    assert client.post_training.operations.last_call is None
+    assert client.captured_put_body is None
+    session.stop()
+
+
+@pytest.mark.parametrize("count", [None, 0, 1025])
+def test_score_centering_requires_segments(count: int | None) -> None:
+    client = FakeClient()
+    session = _make_session(client)
+    sample = _policy_sample()
+    if count is not None:
+        sample["stability_info_segments"] = [StabilityInfoSegment(key="opaque", offset=0)] * count
+    with pytest.raises(ValueError, match=r"samples\[0\]\.stability_info_segments"):
+        session.trainer.forward_backward(samples=[sample], loss=LossConfig(type="LOSS_TYPE_SCORE_CENTERING"))
+    assert client.post_training.operations.last_call is None
+    assert client.captured_put_body is None
+    session.stop()
+
+
 def test_forward_backward_inline_below_threshold(monkeypatch: pytest.MonkeyPatch) -> None:
     """Small payloads are sent inline without triggering upload."""
     patch_wait(monkeypatch, ForwardBackwardResult(loss=0.5, metrics={}))
@@ -824,6 +879,7 @@ def test_forward_backward_materializes_generator_weights(monkeypatch: pytest.Mon
     [
         ("ppo", "LOSS_TYPE_PPO"),
         ("dppo", "LOSS_TYPE_DPPO"),
+        ("score_centering", "LOSS_TYPE_SCORE_CENTERING"),
         ("cross_entropy", "LOSS_TYPE_CROSS_ENTROPY"),
         ("LOSS_TYPE_PPO", "LOSS_TYPE_PPO"),
     ],
@@ -873,6 +929,10 @@ def test_forward_backward_sends_proto_loss_type(monkeypatch: pytest.MonkeyPatch)
         ({"type": "LOSS_TYPE_DPPO"}, _policy_sample()),
         ({"type": "LOSS_TYPE_DPPO", "dppo_params": {}}, _policy_sample()),
         ({"type": "LOSS_TYPE_DPPO", "dppo_params": {"delta_low": 0.1, "delta_high": 0.2}}, _policy_sample()),
+        (
+            {"type": "LOSS_TYPE_SCORE_CENTERING"},
+            {**_policy_sample(), "stability_info_segments": [StabilityInfoSegment(key="opaque", offset=0)]},
+        ),
     ],
 )
 def test_forward_backward_accepts_each_generated_loss(
@@ -902,6 +962,8 @@ def test_forward_backward_accepts_each_generated_loss(
         ({"type": "LOSS_TYPE_DPPO", "dppo_params": {"beta": 0.1}}, "Unsupported keys"),
         ({"type": "LOSS_TYPE_DPPO", "ppo_params": {}}, "Unsupported keys"),
         ({"type": "LOSS_TYPE_PPO", "dppo_params": {}}, "Unsupported keys"),
+        ({"type": "LOSS_TYPE_PPO", "score_centering_params": {}}, "Unsupported keys"),
+        ({"type": "LOSS_TYPE_SCORE_CENTERING", "score_centering_params": {"beta": 1.0}}, "Unsupported keys"),
     ],
 )
 def test_forward_backward_rejects_invalid_loss_config_before_submission(
@@ -923,6 +985,16 @@ def test_forward_backward_rejects_invalid_loss_config_before_submission(
     ("method", "sample", "message"),
     [
         ("forward_backward", _small_sample(), "advantages"),
+        (
+            "forward_backward",
+            {**_policy_sample(), "stability_info_segments": [StabilityInfoSegment(key="opaque", offset=0)]},
+            "only valid for LOSS_TYPE_SCORE_CENTERING",
+        ),
+        (
+            "custom_forward_backward",
+            {**_small_sample(), "stability_info_segments": [StabilityInfoSegment(key="opaque", offset=0)]},
+            "only valid for LOSS_TYPE_SCORE_CENTERING",
+        ),
         (
             "forward",
             cast(
