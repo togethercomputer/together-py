@@ -94,7 +94,8 @@ def _to_sample(datum: types.Datum, loss_fn: types.LossFnType) -> WireSample:
 
     Each loss declares its own ``loss_fn_inputs`` shape, so the datum is validated
     against that loss rather than against the union of every loss's keys — otherwise
-    a mismatch only surfaces as an opaque server rejection.
+    a mismatch only surfaces as an opaque server rejection. A policy datum sent without
+    ``weights`` or ``mask`` gets a ``mask`` over its placeholder positions.
 
     Args:
         datum: The tinker datum to serialize.
@@ -105,16 +106,49 @@ def _to_sample(datum: types.Datum, loss_fn: types.LossFnType) -> WireSample:
 
     Raises:
         NotImplementedError: If ``loss_fn`` is a Tinker loss Together does not support.
-        ValueError: If ``loss_fn`` is not a Tinker loss, or a key the loss requires is
-            missing. A key the loss does not declare warns and is forwarded.
+        ValueError: If ``loss_fn`` is not a Tinker loss, a key the loss requires is
+            missing, or a policy datum's ``logprobs`` and ``advantages`` differ in length.
+            A key the loss does not declare warns and is forwarded.
     """
     spec = loss_spec(loss_fn)
     inputs = datum.loss_fn_inputs
     validate_input_keys(f"Datum.loss_fn_inputs for {loss_fn!r}", inputs.keys(), spec)
-    return WireSample(
+    sample = WireSample(
         model_input=_to_model_input(datum.model_input),
         loss_fn_inputs={key: _to_tensor(key, tensor) for key, tensor in inputs.items()},
     )
+    if loss_fn == "cross_entropy":
+        return sample
+    return _with_placeholder_mask(sample)
+
+
+def _with_placeholder_mask(sample: WireSample) -> WireSample:
+    """Mask the positions a Tinker RL datum fills with placeholders, when it sends no mask.
+
+    Tinker's RL losses reject ``weights``: rl_loop gives the prompt, and any observation turn,
+    logprob 0 and advantage 0, which keeps it out of Tinker's summed loss. Together reads a
+    missing mask as all ones, so its KL, ratio and clip metrics and DRO's penalty would count
+    those positions. A placeholder has logprob 0 and advantage 0; when every advantage is 0,
+    as in a group whose rewards tie, only the leading run counts, since a sampled token can
+    carry logprob 0 too.
+    """
+    inputs = sample["loss_fn_inputs"]
+    if "weights" in inputs or "mask" in inputs:
+        return sample
+    logprobs = np.asarray(inputs["logprobs"]["data"])
+    advantages = np.asarray(inputs["advantages"]["data"])
+    if logprobs.shape != advantages.shape:
+        raise ValueError(
+            f"Datum.loss_fn_inputs['logprobs'] has {logprobs.size} positions but 'advantages' has"
+            f" {advantages.size}; both must have one value per target token."
+        )
+    placeholder = (logprobs == 0) & (advantages == 0)
+    if not advantages.any():
+        placeholder = np.logical_and.accumulate(placeholder)
+    if not placeholder.any():
+        return sample
+    mask = cast("WireTensorData", {"data": (~placeholder).astype(np.float32).tolist(), "dtype": "float32"})
+    return WireSample(model_input=sample["model_input"], loss_fn_inputs={**inputs, "mask": mask})
 
 
 def _to_loss_config(loss_fn: types.LossFnType, config: Mapping[str, float | str] | None) -> WireLossConfig:
@@ -160,9 +194,9 @@ def _has_fractional_weights(sample: WireSample) -> bool:
 def _warn_on_binarized_weights(samples: Sequence[WireSample], loss_fn: types.LossFnType) -> None:
     """Warn when a policy loss carries weights Together will read as a 0/1 mask.
 
-    Tinker multiplies ``weights`` into the per-token loss for every loss; Together honors
-    fractional values for ``cross_entropy`` only. Silently training a different objective
-    is the failure this warns about, mirroring ``_stop_strings``.
+    Tinker's RL losses reject ``weights``; Together accepts them but honors fractional values
+    for ``cross_entropy`` only. Silently training a different objective than the weighted one
+    the caller sent is the failure this warns about, mirroring ``_stop_strings``.
 
     Args:
         samples: Converted samples about to be submitted.
@@ -173,7 +207,7 @@ def _warn_on_binarized_weights(samples: Sequence[WireSample], loss_fn: types.Los
     if any(_has_fractional_weights(sample) for sample in samples):
         warnings.warn(
             f"Together honors fractional loss_fn_inputs['weights'] for cross_entropy only; {loss_fn!r}"
-            " treats every non-zero weight as 1, so gradients differ from Tinker's."
+            " treats every non-zero weight as 1, so the gradients are not the weighted ones."
             " Use 'mask' when the intent is including or excluding tokens.",
             stacklevel=3,  # _warn_on_binarized_weights -> forward_backward -> caller
         )
