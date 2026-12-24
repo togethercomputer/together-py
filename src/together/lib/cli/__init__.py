@@ -950,6 +950,19 @@ models_configs_app.command(
 )
 # Explicit `retrieve` stays registered (hidden) for `tg models configs retrieve …`.
 models_configs_app.command((f"{_CLI}.models.configs.retrieve:retrieve"), show=False)
+# Custom-engine configs: hidden while their API is unpublished and flag-gated.
+models_configs_app.command(
+    (f"{_CLI}.models.configs.custom:create"),
+    name="create",
+    help="Create a config that runs your own engine image",
+    show=False,
+)
+models_configs_app.command(
+    (f"{_CLI}.models.configs.custom:edit"),
+    name="edit",
+    help="Add a revision to a config that runs your own engine image",
+    show=False,
+)
 # Implicit list keeps `tg models configs <model>` working as it did before this
 # became a sub-app. `tg models configs cr_...` resolves to retrieve through
 # _preparse_tokens (which also handles leading global flags).
