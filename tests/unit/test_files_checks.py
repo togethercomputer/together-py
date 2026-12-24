@@ -696,3 +696,14 @@ def test_should_show_check_progress(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 
     monkeypatch.setattr(check_progress_mod, "console", _NonTerminalConsole())
     assert should_show_check_progress(large, json_mode=False) is False
+
+
+def test_check_csv_rejects_duplicate_column_names(tmp_path: Path) -> None:
+    file = tmp_path / "duplicate_columns.csv"
+    file.write_text("prompt,answer,answer\nQuestion,intended answer,other answer\n", encoding="utf-8")
+
+    report = check_file(file, purpose="eval")
+
+    assert not report["is_check_passed"]
+    assert report["load_csv"] is False
+    assert report["message"] == "CSV header contains duplicate column names."
