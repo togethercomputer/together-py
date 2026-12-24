@@ -1,5 +1,19 @@
 # Changelog
 
+## [3.8.0](https://github.com/togethercomputer/together-py/compare/v3.7.0...v3.8.0) (2026-12-24)
+
+
+### Features
+
+* **cli:** add model_name and traffic_weight to jig deploy config ([#691](https://github.com/togethercomputer/together-py/issues/691)) ([220cec1](https://github.com/togethercomputer/together-py/commit/220cec1669eba4599cba971d55699f0401e75988))
+* **rl:** support Score Centering in post-training clients ([#208](https://github.com/togethercomputer/together-py/issues/208)) ([819429c](https://github.com/togethercomputer/together-py/commit/819429cb870ac440a9bdd10a1673ec23953d4633))
+* **tinker:** support StableReinforce with Score Centering ([#210](https://github.com/togethercomputer/together-py/issues/210)) ([1afc001](https://github.com/togethercomputer/together-py/commit/1afc001359e4544d60e52bebe479b22301e65876))
+
+
+### Bug Fixes
+
+* Ensure CLI operations that write to disk are validated and resolve to requested destination ([#711](https://github.com/togethercomputer/together-py/issues/711)) ([22ac032](https://github.com/togethercomputer/together-py/commit/22ac0328da313fbd5c7ed7530f79fa4b83b0a841))
+
 ## [3.7.0](https://github.com/togethercomputer/together-py/compare/v3.6.0...v3.7.0) (2026-12-11)
 
 
