@@ -703,7 +703,7 @@ JIG_VOLUMES_HELP_EXAMPLES = """[dim]Examples:[/dim]
 [dim]-[/dim] List volumes for the deployment:
   [primary]tg beta jig volumes list[/primary]
 
-[dim]-[/dim] Refresh volume contents from disk:
+[dim]-[/dim] Add or replace files in a volume from disk:
   [primary]tg beta jig volumes update --name model-weights --source ./weights[/primary]
 """
 
@@ -805,7 +805,7 @@ JIG_VOLUMES_CREATE_HELP_EXAMPLES = """[dim]Examples:[/dim]
 """
 
 JIG_VOLUMES_UPDATE_HELP_EXAMPLES = """[dim]Examples:[/dim]
-[dim]-[/dim] Upload a new directory tree as the next volume version:
+[dim]-[/dim] Upload the files in a directory as the next volume version, which keeps the volume's other files:
   [primary]tg beta jig volumes update --name model-weights --source ./weights[/primary]
 
 [dim]-[/dim] Positional form:

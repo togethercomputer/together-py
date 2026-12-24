@@ -18,10 +18,11 @@ import shutil
 import typing
 import asyncio
 import tempfile
+import posixpath
 import subprocess
 import concurrent.futures
 from typing import TYPE_CHECKING, Any, Union, Literal, Callable, Optional, Annotated
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from datetime import datetime as dt, timezone, timedelta
 from functools import cached_property
 from itertools import groupby
@@ -30,7 +31,7 @@ from dataclasses import field, asdict, dataclass, is_dataclass
 import httpx
 from cyclopts import Parameter
 
-from together import Together
+from together import Together, AsyncTogether
 from together._types import Omit, omit
 from together._exceptions import APIError, NotFoundError, AuthenticationError
 from together._utils._json import openapi_dumps
@@ -49,7 +50,7 @@ from together.lib.cli.utils._json_mode import (
     exit_with_message,
     suppress_human_output,
 )
-from together.lib.cli.api.beta.jig._uploader import Uploader
+from together.lib.cli.api.beta.jig._uploader import Uploader, local_files
 from together.lib.cli.utils._mock_pagination import AfterParameter, mock_pagination
 
 if TYPE_CHECKING or sys.version_info < (3, 11):
@@ -71,6 +72,11 @@ BUILDX_OUTPUT_OPTS = "compression=zstd,compression-level=3,force-compression=tru
 
 BUILDX_CACHE_KEEP_SIZE = "50GB"
 BUILDX_CACHE_MIN_FREE_BYTES = 50 * 1024**3
+
+# Server-side copies of the files a volume update keeps: how many run at once, and how long one may
+# take (seconds; a large file can outlast the default request timeout)
+_COPY_CONCURRENCY = 8
+_COPY_TIMEOUT = 600
 
 _TRACK_POLL_INTERVAL = 3
 _TRACK_TIMEOUT = 600
@@ -1337,6 +1343,15 @@ def _sync_together_from_config(config: CLIConfig) -> Together:
     return client
 
 
+def _async_twin(client: Together) -> AsyncTogether:
+    """An async client with the settings of client, for requests made while files upload."""
+    twin = AsyncTogether(
+        api_key=client.api_key, base_url=client.base_url, timeout=client.timeout, max_retries=client.max_retries
+    )
+    twin._client.headers.update(CLI_REQUEST_HEADERS)
+    return twin
+
+
 def _print_json_cli_result(result: Any) -> None:
     if json_was_emitted() and result is None:
         return
@@ -1668,18 +1683,99 @@ def volumes_create(jig: Jig, name: str, source: Path) -> None:
     jig.prewarm(volume=name)
 
 
+def _unreplaced(names: list[str], uploads: set[str]) -> list[str]:
+    """The names that an upload of the files named uploads leaves alone.
+
+    An upload replaces the file it overwrites and any file that clashes with it, since a path cannot be both a
+    file and a directory.
+    """
+    upload_dirs = {parent.as_posix() for upload in uploads for parent in PurePosixPath(upload).parents}
+    return [
+        name
+        for name in names
+        if name not in uploads
+        and name not in upload_dirs
+        and not any(parent.as_posix() in uploads for parent in PurePosixPath(name).parents)
+    ]
+
+
+async def _copy_and_upload(jig: Jig, volume: Volume, source: Path, uploads: set[str], remote_prefix: str) -> None:
+    """Put under remote_prefix the files of source, named uploads, and the files of the volume's current version that they do not replace.
+
+    Object storage copies server-side the files it already has: the ones that stay, and the ones of source whose
+    content the current version holds under any name. Only the rest are uploaded.
+    """
+    content = volume.content
+    # the files of the current version, each with the hash of its content if it was uploaded with one
+    hashes = {f.name: getattr(f, "content_hash", None) for f in (content and content.files) or [] if f.name}
+    # a version that failed to sync lists only the files that made it
+    if hashes and _status_of(volume)[0] == "failed":
+        console.print("\N{WARNING SIGN}  The current version failed to sync: none of its files are kept")
+        hashes = {}
+    # file names are relative to the source prefix, which the API leaves out when it is empty
+    current_prefix = (content and content.source_prefix) or ""
+    kept = _unreplaced(list(hashes), uploads)
+    if kept:
+        console.print(f"\N{INFORMATION SOURCE} Keeping {len(kept)} unchanged files from the current version")
+    by_hash = {content_hash: name for name, content_hash in hashes.items() if content_hash}
+    already_stored: list[str] = []
+
+    limit = asyncio.Semaphore(_COPY_CONCURRENCY)
+    async with _async_twin(jig.together) as client:
+
+        async def copy(name: str, destination: str) -> None:
+            async with limit:
+                await client.post(
+                    "/v1/storage/copy",
+                    body={"source": posixpath.join(current_prefix, name), "destination": destination},
+                    cast_to=httpx.Response,
+                    options={"timeout": _COPY_TIMEOUT},
+                )
+
+        async def stored(remote_path: str, content_hash: str) -> bool:
+            if content_hash not in by_hash:
+                return False
+            await copy(by_hash[content_hash], remote_path)
+            already_stored.append(remote_path)
+            return True
+
+        # the files that stay are copied while the new ones are hashed and uploaded: when one of these
+        # fails, the event loop cancels the rest on its way out
+        await asyncio.gather(
+            *(copy(name, f"{remote_prefix}/{name}") for name in kept),
+            Uploader(jig.together, stored).upload_files(source, remote_prefix),
+        )
+    if already_stored:
+        console.print(
+            f"\N{INFORMATION SOURCE} {len(already_stored)} of the {len(uploads)} files were already in the "
+            "current version and were not uploaded again"
+        )
+
+
 def volumes_update(jig: Jig, name: str, source: Path) -> None:
-    """Update a volume and re-upload files"""
+    """Update a volume: upload the files in source and keep the rest of the current version"""
+    uploads = set(local_files(source))
+    if not uploads:
+        raise JigError(f"No files found in {source}")
+
     try:
-        volume_data = jig.api.volumes.with_raw_response.retrieve(name).json()
+        volume = jig.api.volumes.retrieve(name, extra_query={"content_hashes": True})
     except NotFoundError:
         raise JigError(f"Volume {name} not found") from None
 
-    new_version = int(volume_data.get("current_version", 0)) + 1  # type: ignore
+    # the API does not update a volume whose current version is still syncing: stop before uploading
+    version = volume.current_version or 0
+    if _status_of(volume)[0] in ("pending", "syncing"):
+        raise JigError(
+            f"Volume {name} version {version} is still syncing. Wait for it to finish, then update again. "
+            f"Check status with: jig volumes describe --name {name}"
+        )
+
+    new_version = version + 1
     remote_prefix = f"{name}/{new_version}"
 
     console.print(f"\N{INFORMATION SOURCE} Uploading files for volume {name}")
-    _asyncio_run_upload(Uploader(jig.together).upload_files(source, remote_prefix))
+    _asyncio_run_upload(_copy_and_upload(jig, volume, source, uploads, remote_prefix))
 
     console.print(f"\N{INFORMATION SOURCE} Updating volume {name}, version {new_version} from {source}")
     jig.api.volumes.update(name, content={"type": "files", "source_prefix": remote_prefix})
@@ -2153,7 +2249,10 @@ def jig_volumes_update_cli(
     config: CLIConfigParameter,
     toml_config: TomlConfigParameter = None,
 ) -> None:
-    """Create a new volume version from a local directory or S3."""
+    """Create a new volume version from a local directory or S3.
+
+    A local directory holds the files to add or replace: the current version's other files are kept.
+    """
     if path := _local_volume_source(source, aws_oidc_role_arn, watch):
 
         def inner(jig: Jig) -> Any:
