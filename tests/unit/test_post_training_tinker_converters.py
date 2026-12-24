@@ -21,7 +21,7 @@ from together.types.post_training.prompt_top_logprobs import PromptTopLogprobs
 from together.types.post_training.forward_backward_result import ForwardBackwardResult
 
 # Tinker losses with no Together equivalent yet; loss_spec names them unsupported.
-_UNSUPPORTED_TINKER_LOSSES = {"gspo", "stable_reinforce", "custom"}
+_UNSUPPORTED_TINKER_LOSSES = {"gspo", "custom"}
 
 
 def test_datum_arrays_pass_through_unshifted() -> None:
@@ -335,7 +335,7 @@ def test_tinker_loss_specs_share_native_contracts() -> None:
 def test_loss_specs_cover_every_mappable_loss() -> None:
     assert set(_losses.LOSS_SPECS) == set(get_args(types.LossFnType)) - _UNSUPPORTED_TINKER_LOSSES
     mapped = {spec.wire_type for spec in _losses.LOSS_SPECS.values()}
-    assert set(rl_losses.LOSS_SPECS) - mapped == {"LOSS_TYPE_GRPO", "LOSS_TYPE_DPPO", "LOSS_TYPE_SCORE_CENTERING"}
+    assert set(rl_losses.LOSS_SPECS) - mapped == {"LOSS_TYPE_GRPO", "LOSS_TYPE_DPPO"}
 
 
 @pytest.mark.parametrize(
@@ -429,3 +429,100 @@ def test_compute_logprobs_shapes_first_token_to_none() -> None:
     assert _converters._to_compute_logprobs([0.1, -0.2, -0.3]) == [None, -0.2, -0.3]
     assert _converters._to_compute_logprobs([]) == []
     assert _converters._to_compute_logprobs([0.5]) == [None]
+
+
+def _recorded_datum(*, source_offset: int = 0, recorded_length: int = 2) -> types.Datum:
+    result = SampleResult(
+        policy_segments=[],
+        sequences=[
+            SampledSequence(
+                tokens=list(range(4, 4 + recorded_length)),
+                logprobs=[-0.5, -0.25, -0.125][:recorded_length],
+                stop_reason="STOP_REASON_LENGTH",
+                prompt_cache_hit_tokens=0,
+                capture_key="opaque:key",
+            )
+        ],
+    )
+    sequence = _converters._to_sample_response(result, record_stability_info=True).sequences[0]
+    sid = sequence.sequence_id
+    return _advantage_datum().with_provenance(
+        model_input=[
+            types.PromptProvenanceSpan(sequence_id=sid, length=2),
+            types.SampledProvenanceSpan(sequence_id=sid, length=1),
+        ],
+        loss_fn_inputs=[
+            types.PromptProvenanceSpan(sequence_id=sid, offset=1, length=1),
+            types.SampledProvenanceSpan(sequence_id=sid, offset=source_offset, length=2),
+        ],
+    )
+
+
+@pytest.mark.parametrize("name", ["weights", "mask"])
+def test_stable_reinforce_checks_explicit_mask_against_sampled_positions(name: str) -> None:
+    datum = _recorded_datum()
+    datum.loss_fn_inputs[name] = types.TensorData([0, 1, 1], dtype="int64")
+    sample = _converters._to_sample(datum, "stable_reinforce")
+    assert sample["stability_info_segments"] == [{"key": "opaque:key", "offset": 1, "length": 2}]
+    assert sample["loss_fn_inputs"]["weights"]["data"] == [0.0, 1.0, 1.0]
+    assert "mask" not in sample["loss_fn_inputs"]
+    datum.loss_fn_inputs[name] = types.TensorData([0, 0, 1], dtype="int64")
+    with pytest.raises(ValueError, match="must match the sampled"):
+        _converters._to_sample(datum, "stable_reinforce")
+
+
+@pytest.mark.parametrize(
+    ("datum", "message"),
+    [
+        (_advantage_datum(), "with_provenance"),
+        (_recorded_datum(source_offset=1), "offset 0"),
+        (_recorded_datum(recorded_length=3), "full recorded sequence"),
+    ],
+)
+def test_stable_reinforce_requires_full_target_provenance(datum: types.Datum, message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        _converters._to_sample(datum, "stable_reinforce")
+
+
+def test_stable_reinforce_rejects_nonzero_prompt_advantage() -> None:
+    datum = _recorded_datum()
+    datum.loss_fn_inputs["advantages"] = types.TensorData([1, 1, 1], dtype="float32")
+    with pytest.raises(ValueError, match="zero advantage on prompt"):
+        _converters._to_sample(datum, "stable_reinforce")
+
+
+def test_stable_reinforce_rejects_unrecorded_sample() -> None:
+    datum = _recorded_datum()
+    assert datum.loss_fn_input_spans is not None
+    datum.loss_fn_input_spans[-1] = types.SampledProvenanceSpan(sequence_id="unrecorded", length=2)
+    with pytest.raises(ValueError, match="record_stability_info=True"):
+        _converters._to_sample(datum, "stable_reinforce")
+
+
+@pytest.mark.parametrize("field", ["model_input_spans", "loss_fn_input_spans"])
+def test_stable_reinforce_rejects_incomplete_directly_supplied_spans(field: str) -> None:
+    datum = _recorded_datum()
+    getattr(datum, field).pop()
+    with pytest.raises(ValueError, match=field):
+        _converters._to_sample(datum, "stable_reinforce")
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("kl_coeff", -0.01),
+        ("kl_coeff", float("nan")),
+        ("kl_coeff", float("inf")),
+        ("kl_coeff", "0.01"),
+        ("kl_estimator", "k2"),
+        ("importance_weighting", "TIS"),
+    ],
+)
+def test_stable_reinforce_rejects_unsupported_config(key: str, value: str | float) -> None:
+    with pytest.raises(ValueError, match=key):
+        _converters._to_loss_config("stable_reinforce", {key: value})
+
+
+def test_stable_reinforce_preserves_explicit_zero_kl() -> None:
+    params = _converters._to_loss_config("stable_reinforce", {"kl_coeff": 0})["score_centering_params"]
+    assert params == {"kl_coeff": 0, "kl_estimator": "SCORE_CENTERING_KL_ESTIMATOR_K1"}

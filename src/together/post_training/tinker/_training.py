@@ -84,14 +84,11 @@ def _to_custom_request(
     return [_to_sample(datum, "cross_entropy") for datum in prepared], _to_loss_config("cross_entropy", None)
 
 
-def _warn_ignored_publish_args(name: str | None, retry_config: Any, record_stability_info: bool) -> None:
+def _warn_ignored_publish_args(name: str | None, retry_config: Any) -> None:
     ignored = [arg for arg, value in (("name", name), ("retry_config", retry_config)) if value is not None]
-    if record_stability_info:
-        ignored.append("record_stability_info")
     if ignored:
         warnings.warn(
-            f"Together ignores {ignored}: weight publish has no named checkpoints, no caller-controlled retries,"
-            " and no stability records",
+            f"Together ignores {ignored}: weight publish has no named checkpoints or caller-controlled retries",
             stacklevel=2,
         )
 
@@ -618,8 +615,10 @@ class TrainingClient:
         Args:
             name: Ignored, with a warning. Together has no named checkpoints.
             retry_config: Ignored, with a warning. Retries are not caller-controlled.
-            record_stability_info: Ignored, with a warning when set. Only ``stable_reinforce``
-                reads stability records, and Together does not support it.
+            record_stability_info: Record each completion for StableReinforce on a model
+                supporting Score Centering. Use the sequence ID in the datum's provenance
+                and pass the returned logprobs unchanged. Requires non-greedy sampling
+                without top-p or top-k truncation.
             kind: ``"inflight"`` implies ``allow_stale=True``. ``"snapshot"`` keeps ``allow_stale``
                 as passed.
             allow_stale: Keep the returned client usable after a later publish.
@@ -636,10 +635,12 @@ class TrainingClient:
             SamplingClient: Samples from the weights this call published. Inside a running
             event loop, an awaitable that resolves to that client, as in tinker.
         """
-        _warn_ignored_publish_args(name, retry_config, record_stability_info)
+        _warn_ignored_publish_args(name, retry_config)
         allow_stale = _resolve_allow_stale(kind, allow_stale)
         posted = self._request_publish(weight_sync_type)
-        finish = partial(self._finish_publish_async, posted, allow_stale=allow_stale)
+        finish = partial(
+            self._finish_publish_async, posted, allow_stale=allow_stale, record_stability_info=record_stability_info
+        )
         if blocking_would_stall_caller():
             return cast(SamplingClient, _PendingClient(finish, already_sent=True))
         return self._session.run(finish())
@@ -655,10 +656,12 @@ class TrainingClient:
         weight_sync_type: WeightSyncType = "WEIGHT_SYNC_TYPE_SYNCHRONOUS",
     ) -> SamplingClient:
         """See :meth:`save_weights_and_get_sampling_client`."""
-        _warn_ignored_publish_args(name, retry_config, record_stability_info)
+        _warn_ignored_publish_args(name, retry_config)
         allow_stale = _resolve_allow_stale(kind, allow_stale)
         posted = self._request_publish(weight_sync_type)
-        return await self._finish_publish_async(posted, allow_stale=allow_stale)
+        return await self._finish_publish_async(
+            posted, allow_stale=allow_stale, record_stability_info=record_stability_info
+        )
 
     def _request_publish(self, weight_sync_type: WeightSyncType) -> Future[tuple[OperationResponse, int]]:
         """Post the weights sync now, as tinker does, so a step called after the publish cannot reach the server first."""
@@ -709,9 +712,16 @@ class TrainingClient:
         posted: Future[tuple[OperationResponse, int]],
         *,
         allow_stale: bool,
+        record_stability_info: bool,
     ) -> SamplingClient:
         operation, version = await _wait_shielded(posted)
         session = self._session
         # timeout=None: publish waits as long as the sync takes, unlike Trainer's 300s default.
         await session.run_async(session._submit_and_wait(operation, timeout=None, interval=DEFAULT_OPERATION_INTERVAL))
-        return SamplingClient(session, self._published_weights, version, _allow_stale=allow_stale)
+        return SamplingClient(
+            session,
+            self._published_weights,
+            version,
+            _allow_stale=allow_stale,
+            record_stability_info=record_stability_info,
+        )

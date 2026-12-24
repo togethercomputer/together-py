@@ -168,7 +168,7 @@ def test_save_weights_for_sampler_warns_on_ttl(monkeypatch: pytest.MonkeyPatch) 
         ({}, None),
         ({"name": "ckpt"}, r"ignores \['name'\]"),
         ({"retry_config": {"max_retries": 3}}, r"ignores \['retry_config'\]"),
-        ({"record_stability_info": True}, r"ignores \['record_stability_info'\]"),
+        ({"record_stability_info": True}, None),
     ],
 )
 def test_save_weights_warns_on_ignored_args(
@@ -813,7 +813,7 @@ def test_optim_step_rejects_params_before_submitting(
     _close(session)
 
 
-@pytest.mark.parametrize("loss_fn", ["gspo", "stable_reinforce", "custom"])
+@pytest.mark.parametrize("loss_fn", ["gspo", "custom"])
 def test_tinker_losses_together_lacks_are_named_unsupported(loss_fn: str) -> None:
     """Tinker losses Together lacks fail as unsupported, not as unknown names."""
     session = _session_with_operations()

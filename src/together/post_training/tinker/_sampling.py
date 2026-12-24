@@ -38,9 +38,10 @@ async def _resolve_sample(
     *,
     session: SessionClient,
     topk_prompt_logprobs: int,
+    record_stability_info: bool,
 ) -> types.SampleResponse:
     resolved = await resolve_operation_payload(completed, session=session)
-    return _to_sample_response(resolved.results[0], topk_prompt_logprobs)
+    return _to_sample_response(resolved.results[0], topk_prompt_logprobs, record_stability_info=record_stability_info)
 
 
 def _reject_unsupported_sample_options(
@@ -93,6 +94,7 @@ class SamplingClient:
     _published_weights: _PublishedWeights = field(default_factory=_PublishedWeights)
     _version: int = 0
     _allow_stale: bool = True
+    record_stability_info: bool = False
 
     def result(self, timeout: float | None = None) -> SamplingClient:
         """Return this client, for Tinker code that calls ``.result()`` on a newly published sampling client.
@@ -207,9 +209,15 @@ class SamplingClient:
                 sampling_params=sampling_params,
                 prompt_logprobs=include_prompt_logprobs,
                 topk_prompt_logprobs=topk_prompt_logprobs,
+                capture_stability_info=self.record_stability_info or None,
             )
         )
-        resolve = partial(_resolve_sample, session=session, topk_prompt_logprobs=topk_prompt_logprobs)
+        resolve = partial(
+            _resolve_sample,
+            session=session,
+            topk_prompt_logprobs=topk_prompt_logprobs,
+            record_stability_info=self.record_stability_info,
+        )
         return OperationFuture(session, operation, resolve)
 
     def compute_logprobs(

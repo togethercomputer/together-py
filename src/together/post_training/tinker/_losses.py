@@ -16,6 +16,7 @@ LOSS_SPECS: Mapping[types.LossFnType, LossSpec] = MappingProxyType(
         "ppo": _WIRE_LOSS_SPECS["LOSS_TYPE_PPO"],
         "cispo": _WIRE_LOSS_SPECS["LOSS_TYPE_CISPO"],
         "dro": _WIRE_LOSS_SPECS["LOSS_TYPE_DRO"],
+        "stable_reinforce": _WIRE_LOSS_SPECS["LOSS_TYPE_SCORE_CENTERING"],
     }
 )
 

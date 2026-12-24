@@ -19,6 +19,16 @@ checkpoint UUID; resume describes that id and starts a new session.
 back masked to zero. ``return_loss_fn_outputs=False`` skips them, an argument Tinker itself
 has no equivalent for. Both publish the total loss under ``metrics["loss:sum"]``.
 
+For StableReinforce, publish with
+``save_weights_and_get_sampling_client(record_stability_info=True)`` and keep each
+sequence's ID and logprobs. Attach both sets of spans with ``Datum.with_provenance``
+and pass ``loss_fn="stable_reinforce"`` to train with Together Score Centering.
+Use complete sampled sequences in the target spans. Use the same sampling
+temperature for all sequences in a training request, for example
+``temperature=0.7``. Keep ``top_p=1.0`` and ``top_k=-1``.
+Use the sequence IDs in the same session while they remain valid. The default
+``kl_coeff`` is 0.01 and ``kl_estimator`` accepts ``"k1"`` (default) or ``"k3"``.
+
 Every call follows tinker 0.39's two call styles. Synchronous code gets the client, or an
 ``APIFuture`` to call ``.result()`` on. Inside a running event loop the same plain calls do
 not block: they return an awaitable at once, so

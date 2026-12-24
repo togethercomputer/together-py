@@ -21,6 +21,7 @@ from .. import (
 from ._compat import types
 from ._losses import loss_spec
 from .._losses import INPUT_DTYPES, validate_keys, validate_input_keys
+from ._stable_reinforce import recorded_sequence_id, stable_reinforce_inputs, stable_reinforce_params
 from ...types.post_training.model_input_param import ModelInput as WireModelInput
 from ...types.post_training.tensor_data_param import TensorDataParam as WireTensorData
 from ...types.post_training.model_input_chunk_param import ModelInputChunk as WireModelInputChunk
@@ -111,16 +112,22 @@ def _to_sample(datum: types.Datum, loss_fn: types.LossFnType) -> WireSample:
     spec = loss_spec(loss_fn)
     inputs = datum.loss_fn_inputs
     validate_input_keys(f"Datum.loss_fn_inputs for {loss_fn!r}", inputs.keys(), spec)
-    return WireSample(
-        model_input=_to_model_input(datum.model_input),
-        loss_fn_inputs={key: _to_tensor(key, tensor) for key, tensor in inputs.items()},
-    )
+    tensors = {key: _to_tensor(key, tensor) for key, tensor in inputs.items()}
+    sample = WireSample(model_input=_to_model_input(datum.model_input), loss_fn_inputs=tensors)
+    if loss_fn == "stable_reinforce":
+        segments, weights = stable_reinforce_inputs(datum)
+        tensors.pop("mask", None)
+        tensors["weights"] = weights
+        sample["stability_info_segments"] = segments
+    return sample
 
 
 def _to_loss_config(loss_fn: types.LossFnType, config: Mapping[str, float | str] | None) -> WireLossConfig:
     """Map a tinker loss and its config onto Together's wire selector."""
     spec = loss_spec(loss_fn)
     values = config or {}
+    if loss_fn == "stable_reinforce":
+        return WireLossConfig(type=spec.wire_type, score_centering_params=stable_reinforce_params(values))
     validate_keys(
         f"loss_fn_config for {loss_fn!r}",
         values.keys(),
@@ -303,13 +310,17 @@ def _topk_prompt_logprobs(result: SampleResult, width: int) -> TopkLogprobs | No
     return TopkLogprobs(token_ids=token_ids, logprobs=logprobs)
 
 
-def _to_sample_response(result: SampleResult, topk_prompt_logprobs: int = 0) -> types.SampleResponse:
+def _to_sample_response(
+    result: SampleResult, topk_prompt_logprobs: int = 0, *, record_stability_info: bool = False
+) -> types.SampleResponse:
     return types.SampleResponse(
         sequences=[
             types.SampledSequence(
-                # Tinker requires an id per sequence; it only feeds provenance spans, which
-                # stable_reinforce reads and Together does not support, so any unique id works.
-                sequence_id=str(uuid4()),
+                sequence_id=(
+                    recorded_sequence_id(sequence.capture_key, len(sequence.tokens))
+                    if record_stability_info
+                    else str(uuid4())
+                ),
                 stop_reason=_stop_reason(sequence.stop_reason),
                 # int64 tokens arrive as strings on the wire
                 tokens_np=np.asarray([int(token) for token in sequence.tokens], dtype=np.int32),
