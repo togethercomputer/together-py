@@ -387,6 +387,20 @@ def _profile_matches_model_name(profile: SupportedModelDeploymentProfile, model_
     return getattr(profile, "api_model_name", None) == model_input
 
 
+def _filter_supported_models(models: list[SupportedModel], model_input: str) -> list[SupportedModel]:
+    exact_name_matches = [m for m in models if m.name == model_input]
+    if exact_name_matches:
+        return exact_name_matches
+    exact_profile_matches = [
+        m
+        for m in models
+        if any(_profile_matches_model_name(profile, model_input) for profile in (m.deployment_profiles or []))
+    ]
+    if exact_profile_matches:
+        return exact_profile_matches
+    return models
+
+
 def _profile_config_id(profile: SupportedModelDeploymentProfile) -> str:
     return profile.certified_config_revision_id or profile.profile_id or ""
 
@@ -480,15 +494,16 @@ async def _resolve_public_model_and_config(
     config_id: str | None = None,
 ) -> ResolvedModelAndConfig:
     supported_models = await config.client.models.list_supported(search=model_input)
-    if not supported_models.data:
+    matches = _filter_supported_models(supported_models.data or [], model_input)
+    if not matches:
         raise ValueError(f"Model {model_input} not found.")
-    if len(supported_models.data) != 1:
+    if len(matches) != 1:
         raise ValueError(f"""Multiple models found for "{model_input}".
 
 Please specify a more specific model ID. To find a more specific model variant to use, try this:
 - tg models public --search {model_input}""")
 
-    public_model = supported_models.data[0]
+    public_model = matches[0]
     profiles = public_model.deployment_profiles or []
     if not profiles:
         raise ValueError(f"Model {model_input} has no deployment profiles.")
