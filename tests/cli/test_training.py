@@ -433,6 +433,22 @@ class TestTrainingGet:
         assert "run-a" in result.output
 
     @pytest.mark.respx(base_url=base_url)
+    def test_get_training_session_shows_resume_from_checkpoint_ref(
+        self, respx_mock: MockRouter, cli_runner: CliRunner
+    ) -> None:
+        ref = "together://ml_A1b2C3d4E5f6G7h8I9j0K@rv_A1b2C3d4E5f6G7h8I9j0K"
+        respx_mock.get("/v1/rl/training-sessions/sess-1").mock(
+            return_value=httpx.Response(200, json=_session_body(resume_from_checkpoint_ref=ref))
+        )
+        _mock_get_misses(respx_mock, "sess-1", hit="session")
+
+        result = cli_runner.invoke(["training", "get", "sess-1"])
+
+        assert result.exit_code == 0, result.output
+        assert "Resumed from" in result.output
+        assert ref in result.output
+
+    @pytest.mark.respx(base_url=base_url)
     def test_get_inference_checkpoint(self, respx_mock: MockRouter, cli_runner: CliRunner) -> None:
         respx_mock.get("/v1/rl/checkpoints/ckpt-inf-1").mock(return_value=httpx.Response(200, json=_checkpoint_body()))
         _mock_get_misses(respx_mock, "ckpt-inf-1", hit="checkpoint")
