@@ -802,3 +802,150 @@ async def test_resolve_model_display_name_skips_config_lookup() -> None:
     assert name == "Qwen/Qwen3.5-9B-BF16"
     client.models.retrieve.assert_awaited_once_with(id="ml_pub", project_id="proj_public")
     client.models.configs.list.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_public_model_prefers_exact_name_match_over_substring_matches() -> None:
+    """When list_supported(search=...) returns multiple models, prefer exact name match."""
+    exact = _supported_model(
+        id="sm_exact",
+        name="deepseek-ai/DeepSeek-R1",
+        deploymentProfiles=[
+            _profile(
+                model="projects/proj_public/models/ml_r1",
+                modelName="deepseek-ai/DeepSeek-R1",
+                certifiedConfigRevisionId="cr_r1",
+                profileId="cr_r1",
+                config="projects/proj_public/configs/cr_r1",
+            )
+        ],
+    )
+    variant = _supported_model(
+        id="sm_variant",
+        name="deepseek-ai/DeepSeek-R1-0528",
+        deploymentProfiles=[
+            _profile(
+                model="projects/proj_public/models/ml_r1_0528",
+                modelName="deepseek-ai/DeepSeek-R1-0528",
+                certifiedConfigRevisionId="cr_r1_0528",
+                profileId="cr_r1_0528",
+                config="projects/proj_public/configs/cr_r1_0528",
+            )
+        ],
+    )
+    client = MagicMock()
+    client.whoami = AsyncMock(return_value=_whoami())
+    client.models.list_supported = AsyncMock(return_value=MagicMock(data=[variant, exact]))
+
+    resolved = await resolve_model_and_config(
+        _cli_config(client),
+        "deepseek-ai/DeepSeek-R1",
+        config_id=None,
+    )
+
+    assert resolved.model.id == "ml_r1"
+    assert resolved.model.name == "deepseek-ai/DeepSeek-R1"
+    assert resolved.config.id == "cr_r1"
+
+
+@pytest.mark.asyncio
+async def test_public_model_prefers_exact_profile_model_name_match() -> None:
+    """When list_supported(search=...) returns multiple models, prefer exact profile modelName match."""
+    exact = _supported_model(
+        id="sm_exact",
+        name="meta-llama/Llama-3-8b",
+        deploymentProfiles=[
+            _profile(
+                model="projects/proj_public/models/ml_fp16",
+                modelName="meta-llama/Llama-3-8B-FP16",
+                certifiedConfigRevisionId="cr_fp16",
+                profileId="cr_fp16",
+                config="projects/proj_public/configs/cr_fp16",
+            )
+        ],
+    )
+    variant = _supported_model(
+        id="sm_variant",
+        name="meta-llama/Llama-3-8B-FP16-Turbo",
+        deploymentProfiles=[
+            _profile(
+                model="projects/proj_public/models/ml_turbo",
+                modelName="meta-llama/Llama-3-8B-FP16-Turbo",
+                certifiedConfigRevisionId="cr_turbo",
+                profileId="cr_turbo",
+                config="projects/proj_public/configs/cr_turbo",
+            )
+        ],
+    )
+    client = MagicMock()
+    client.whoami = AsyncMock(return_value=_whoami())
+    client.models.list_supported = AsyncMock(return_value=MagicMock(data=[variant, exact]))
+
+    resolved = await resolve_model_and_config(
+        _cli_config(client),
+        "meta-llama/Llama-3-8B-FP16",
+        config_id=None,
+    )
+
+    assert resolved.model.id == "ml_fp16"
+    assert resolved.model.name == "meta-llama/Llama-3-8B-FP16"
+    assert resolved.config.id == "cr_fp16"
+
+
+@pytest.mark.asyncio
+async def test_public_model_prefers_exact_name_match_over_profile_match() -> None:
+    """Exact SupportedModel.name match takes precedence over a profile modelName match on another model."""
+    exact_name = _supported_model(
+        id="sm_exact",
+        name="org/M",
+        deploymentProfiles=[
+            _profile(
+                model="projects/proj_public/models/ml_m",
+                modelName="org/M",
+                certifiedConfigRevisionId="cr_m",
+                profileId="cr_m",
+                config="projects/proj_public/configs/cr_m",
+            )
+        ],
+    )
+    profile_alias = _supported_model(
+        id="sm_turbo",
+        name="org/M-Turbo",
+        deploymentProfiles=[
+            _profile(
+                model="projects/proj_public/models/ml_turbo",
+                modelName="org/M",
+                certifiedConfigRevisionId="cr_turbo",
+                profileId="cr_turbo",
+                config="projects/proj_public/configs/cr_turbo",
+            )
+        ],
+    )
+    client = MagicMock()
+    client.whoami = AsyncMock(return_value=_whoami())
+    client.models.list_supported = AsyncMock(return_value=MagicMock(data=[profile_alias, exact_name]))
+
+    resolved = await resolve_model_and_config(
+        _cli_config(client),
+        "org/M",
+        config_id=None,
+    )
+
+    assert resolved.model.id == "ml_m"
+    assert resolved.model.name == "org/M"
+    assert resolved.config.id == "cr_m"
+
+
+@pytest.mark.asyncio
+async def test_public_model_handles_none_supported_models_data() -> None:
+    """When list_supported returns data=None, raise ValueError instead of TypeError."""
+    client = MagicMock()
+    client.whoami = AsyncMock(return_value=_whoami())
+    client.models.list_supported = AsyncMock(return_value=MagicMock(data=None))
+
+    with pytest.raises(ValueError, match="Model org/M not found."):
+        await resolve_model_and_config(
+            _cli_config(client),
+            "org/M",
+            config_id=None,
+        )
