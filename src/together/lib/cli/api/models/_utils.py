@@ -1,12 +1,14 @@
 from __future__ import annotations
 
-from typing import Literal, cast
+from typing import Literal
 
 from rich.rule import Rule
 from rich.table import Table
 from rich.padding import Padding
 
+from together import omit
 from together.types import Model, ModelWeights
+from together._types import Omit
 from together.lib.utils import convert_bytes
 from together.types.models import Config
 from together.lib.utils.tools import format_datetime
@@ -153,8 +155,7 @@ _CONFIG_CHANNEL_VALUES = {"stable", "rc"}
 def config_channel_query(channel: str | None) -> dict[str, str] | None:
     """Map a ``--channel`` value (stable, rc) to the ``?channel=`` query parameter.
 
-    ``None`` leaves the server's default. Until the SDK's typed ``channel`` argument is
-    generated from the spec, the CLI sends it through ``extra_query``.
+    ``None`` leaves the server's default.
     """
     if channel is None:
         return None
@@ -163,15 +164,25 @@ def config_channel_query(channel: str | None) -> dict[str, str] | None:
     return {"channel": "CONFIG_CHANNEL_" + channel.upper()}
 
 
-def format_config_channels(model_config: Config) -> str:
-    """Render the release channels a config belongs to, e.g. ``Stable, Release candidate``.
+def config_channel_args(
+    channel: str | None,
+) -> tuple[Literal["CONFIG_CHANNEL_STABLE"] | Omit, dict[str, str] | None]:
+    """Split a ``--channel`` value between the typed SDK ``channel`` argument and ``extra_query``.
 
-    ``channels`` is read off the response as an extra field until the SDK type carries it.
+    The generated SDK types only ``CONFIG_CHANNEL_STABLE``, so rc still travels as a raw
+    query parameter.
     """
-    raw = getattr(model_config, "channels", None)
-    if not isinstance(raw, list):
-        return ""
-    channels = [str(c) for c in cast("list[object]", raw)]
+    query = config_channel_query(channel)
+    if query is None:
+        return omit, None
+    if query["channel"] == "CONFIG_CHANNEL_STABLE":
+        return "CONFIG_CHANNEL_STABLE", None
+    return omit, query
+
+
+def format_config_channels(model_config: Config) -> str:
+    """Render the release channels a config belongs to, e.g. ``Stable, Release candidate``."""
+    channels = model_config.channels or []
     return ", ".join(_CONFIG_CHANNEL_LABELS.get(c, _format_enum_suffix(c, "CONFIG_CHANNEL_")) for c in channels)
 
 
