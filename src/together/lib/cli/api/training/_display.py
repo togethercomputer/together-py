@@ -162,6 +162,8 @@ def print_session(session: Session) -> None:
     ]
     if session.resume_from_checkpoint_id:
         rows.append(("Resumed from", cell(session.resume_from_checkpoint_id)))
+    if session.resume_from_checkpoint_ref:
+        rows.append(("Resumed from", cell(session.resume_from_checkpoint_ref)))
     if session.error is not None:
         rows.append(("Error", f"[red]{escape_rich_markup(session.error.message)}[/red]"))
     print_detail("Training session", rows)
