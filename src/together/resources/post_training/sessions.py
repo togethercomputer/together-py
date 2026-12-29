@@ -60,6 +60,7 @@ class SessionsResource(SyncAPIResource):
         lora_config: LoraConfigParam | Omit = omit,
         metadata: SessionMetadataParam | Omit = omit,
         resume_from_checkpoint_id: str | Omit = omit,
+        resume_from_checkpoint_ref: str | Omit = omit,
         # Use the following arguments if you need to pass additional parameters to the API that aren't available via kwargs.
         # The extra values given here take precedence over values defined on the client or passed to this method.
         extra_headers: Headers | None = None,
@@ -89,6 +90,14 @@ class SessionsResource(SyncAPIResource):
               checkpoints require the original base model. Required for generator-only
               resources, which accept inference checkpoints only.
 
+          resume_from_checkpoint_ref: LoRA adapter in this project's model registry to start the session from, such
+              as the adapter of a LoRA fine-tuning job: `together://<adapter_object_id>` or
+              `together://<adapter_object_id>@<adapter_object_revision_id>`. The session takes
+              the adapter's rank and alpha, and starts at step 0 with a fresh optimizer. The
+              adapter must be trained on the resource's base model, which must accept
+              adapters, and the resource must be a LoRA resource with a trainer. Mutually
+              exclusive with `resume_from_checkpoint_id`.
+
           extra_headers: Send extra headers
 
           extra_query: Add additional query parameters to the request
@@ -107,6 +116,7 @@ class SessionsResource(SyncAPIResource):
                     "lora_config": lora_config,
                     "metadata": metadata,
                     "resume_from_checkpoint_id": resume_from_checkpoint_id,
+                    "resume_from_checkpoint_ref": resume_from_checkpoint_ref,
                 },
                 session_create_params.SessionCreateParams,
             ),
@@ -336,6 +346,7 @@ class AsyncSessionsResource(AsyncAPIResource):
         lora_config: LoraConfigParam | Omit = omit,
         metadata: SessionMetadataParam | Omit = omit,
         resume_from_checkpoint_id: str | Omit = omit,
+        resume_from_checkpoint_ref: str | Omit = omit,
         # Use the following arguments if you need to pass additional parameters to the API that aren't available via kwargs.
         # The extra values given here take precedence over values defined on the client or passed to this method.
         extra_headers: Headers | None = None,
@@ -365,6 +376,14 @@ class AsyncSessionsResource(AsyncAPIResource):
               checkpoints require the original base model. Required for generator-only
               resources, which accept inference checkpoints only.
 
+          resume_from_checkpoint_ref: LoRA adapter in this project's model registry to start the session from, such
+              as the adapter of a LoRA fine-tuning job: `together://<adapter_object_id>` or
+              `together://<adapter_object_id>@<adapter_object_revision_id>`. The session takes
+              the adapter's rank and alpha, and starts at step 0 with a fresh optimizer. The
+              adapter must be trained on the resource's base model, which must accept
+              adapters, and the resource must be a LoRA resource with a trainer. Mutually
+              exclusive with `resume_from_checkpoint_id`.
+
           extra_headers: Send extra headers
 
           extra_query: Add additional query parameters to the request
@@ -383,6 +402,7 @@ class AsyncSessionsResource(AsyncAPIResource):
                     "lora_config": lora_config,
                     "metadata": metadata,
                     "resume_from_checkpoint_id": resume_from_checkpoint_id,
+                    "resume_from_checkpoint_ref": resume_from_checkpoint_ref,
                 },
                 session_create_params.SessionCreateParams,
             ),

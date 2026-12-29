@@ -51,6 +51,7 @@ class TestSessions:
                 }
             },
             resume_from_checkpoint_id="123e4567-e89b-12d3-a456-426614174000",
+            resume_from_checkpoint_ref="together://ml_A1b2C3d4E5f6G7h8I9j0K@rv_A1b2C3d4E5f6G7h8I9j0K",
         )
         assert_matches_type(Session, session, path=["response"])
 
@@ -283,6 +284,7 @@ class TestAsyncSessions:
                 }
             },
             resume_from_checkpoint_id="123e4567-e89b-12d3-a456-426614174000",
+            resume_from_checkpoint_ref="together://ml_A1b2C3d4E5f6G7h8I9j0K@rv_A1b2C3d4E5f6G7h8I9j0K",
         )
         assert_matches_type(Session, session, path=["response"])
 

@@ -152,6 +152,7 @@ class SessionClient:
         display_name: str | None = None,
         metadata: SessionMetadata | None = None,
         resume_from_checkpoint_id: str | None = None,
+        resume_from_checkpoint_ref: str | None = None,
         load_optimizer: bool | None = None,
         lora_config: LoraConfig | None = None,
         timeout: float | None = DEFAULT_SESSION_CREATION_TIMEOUT,
@@ -165,6 +166,7 @@ class SessionClient:
                 display_name=display_name,
                 metadata=metadata,
                 resume_from_checkpoint_id=resume_from_checkpoint_id,
+                resume_from_checkpoint_ref=resume_from_checkpoint_ref,
                 load_optimizer=load_optimizer,
                 lora_config=lora_config,
                 timeout=timeout,
@@ -331,6 +333,7 @@ class SessionClient:
         display_name: str | None = None,
         metadata: SessionMetadata | None = None,
         resume_from_checkpoint_id: str | None = None,
+        resume_from_checkpoint_ref: str | None = None,
         load_optimizer: bool | None = None,
         lora_config: LoraConfig | None = None,
         timeout: float | None = DEFAULT_SESSION_CREATION_TIMEOUT,
@@ -353,6 +356,9 @@ class SessionClient:
                     metadata=metadata if metadata is not None else omit,
                     resume_from_checkpoint_id=resume_from_checkpoint_id
                     if resume_from_checkpoint_id is not None
+                    else omit,
+                    resume_from_checkpoint_ref=resume_from_checkpoint_ref
+                    if resume_from_checkpoint_ref is not None
                     else omit,
                     load_optimizer=load_optimizer if load_optimizer is not None else omit,
                     lora_config=lora_config if lora_config is not None else omit,

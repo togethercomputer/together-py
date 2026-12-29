@@ -92,3 +92,11 @@ class Session(BaseModel):
 
     resume_from_checkpoint_id: Optional[str] = None
     """Checkpoint ID this session was resumed from"""
+
+    resume_from_checkpoint_ref: Optional[str] = None
+    """
+    Model-registry adapter the session started from, pinned to the revision resolved
+    when the session started.
+
+    Absent when the session did not start from an adapter.
+    """

@@ -341,6 +341,7 @@ async def test_create_session_async_uses_model_resources_id(monkeypatch: pytest.
         display_name="session-1",
         metadata=metadata,
         resume_from_checkpoint_id="ckpt-1",
+        resume_from_checkpoint_ref="together://ml_1",
         lora_config=None,
     )
 
@@ -351,6 +352,7 @@ async def test_create_session_async_uses_model_resources_id(monkeypatch: pytest.
     assert captured["display_name"] == "session-1"
     assert captured["metadata"] is metadata
     assert captured["resume_from_checkpoint_id"] == "ckpt-1"
+    assert captured["resume_from_checkpoint_ref"] == "together://ml_1"
 
 
 def test_create_session_forwards_session_details(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -369,11 +371,14 @@ def test_create_session_forwards_session_details(monkeypatch: pytest.MonkeyPatch
     resources = ModelResourcesClient("res-1", _client=cast(Any, client))
     metadata = SessionMetadata(wandb=WandbMetadata(project="project-1"))
 
-    result = resources.create_session(display_name="session-1", metadata=metadata)
+    result = resources.create_session(
+        display_name="session-1", metadata=metadata, resume_from_checkpoint_ref="together://ml_1"
+    )
 
     assert result is sentinel
     assert captured["display_name"] == "session-1"
     assert captured["metadata"] is metadata
+    assert captured["resume_from_checkpoint_ref"] == "together://ml_1"
 
 
 async def test_attach_async_binds_existing_resource(monkeypatch: pytest.MonkeyPatch) -> None:

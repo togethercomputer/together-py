@@ -41,3 +41,14 @@ class SessionCreateParams(TypedDict, total=False):
     model. Required for generator-only resources, which accept inference checkpoints
     only.
     """
+
+    resume_from_checkpoint_ref: str
+    """
+    LoRA adapter in this project's model registry to start the session from, such as
+    the adapter of a LoRA fine-tuning job: `together://<adapter_object_id>` or
+    `together://<adapter_object_id>@<adapter_object_revision_id>`. The session takes
+    the adapter's rank and alpha, and starts at step 0 with a fresh optimizer. The
+    adapter must be trained on the resource's base model, which must accept adapters,
+    and the resource must be a LoRA resource with a trainer. Mutually exclusive with
+    `resume_from_checkpoint_id`.
+    """
