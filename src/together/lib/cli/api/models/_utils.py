@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-from typing import Literal, cast
+from typing import Any, Literal, cast
 
 from rich.rule import Rule
 from rich.table import Table
+from rich.markup import escape
 from rich.padding import Padding
 
 from together.types import Model, ModelWeights
@@ -178,6 +179,8 @@ def format_config_channels(model_config: Config) -> str:
 def print_configs_table(configs: list[Config], *, empty_message: str) -> None:
     table = ListTable("Model Configs", empty_message=empty_message)
     table.add_primary_column("Config ID")
+    table.add_column("Description")
+    table.add_column("Engine")
     table.add_column("Channels")
     table.add_column("Selectors")
     for config in configs:
@@ -188,6 +191,8 @@ def print_configs_table(configs: list[Config], *, empty_message: str) -> None:
             selector_table.add_row(selector.key or "", selector.value or "")
         table.add_row(
             config.id or "",
+            escape(config_description(config)),
+            config_engine(config),
             format_config_channels(config),
             selector_table,
         )
@@ -204,6 +209,46 @@ def _readable_certification_target(target: str) -> str:
     return _CERTIFICATION_TARGET_LABELS.get(target, _format_enum_suffix(target, "CERTIFICATION_TARGET_"))
 
 
+def _raw_config(model_config: Config) -> dict[str, Any]:
+    """The response as sent; description and customEngine aren't in the SDK types yet."""
+    return model_config.to_dict()
+
+
+def config_description(model_config: Config) -> str:
+    return str(_raw_config(model_config).get("description") or "")
+
+
+def config_engine(model_config: Config) -> str:
+    return "Custom" if _raw_config(model_config).get("customEngine") else "Managed"
+
+
+def _tree_lines(value: Any, indent: int = 0) -> list[str]:
+    """Render a JSON value as indented ``key: value`` lines, skipping empty fields."""
+    pad = "  " * indent
+    out: list[str] = []
+    if isinstance(value, dict):
+        for key, item in cast("dict[str, Any]", value).items():
+            if item in (None, "", [], {}):
+                continue
+            if isinstance(item, (dict, list)):
+                out.append(f"{pad}[dim]{escape(str(key))}:[/dim]")
+                out.extend(_tree_lines(item, indent + 1))
+            else:
+                out.append(f"{pad}[dim]{escape(str(key))}:[/dim] {escape(str(item))}")
+    elif isinstance(value, list):
+        for item in cast("list[Any]", value):
+            if isinstance(item, (dict, list)):
+                out.append(f"{pad}[dim]-[/dim]")
+                out.extend(_tree_lines(item, indent + 1))
+            else:
+                out.append(f"{pad}[dim]-[/dim] {escape(str(item))}")
+    return out
+
+
+def custom_engine_lines(model_config: Config) -> list[str]:
+    return _tree_lines(_raw_config(model_config).get("customEngine") or {}, indent=1)
+
+
 def print_config_detail(model_config: Config) -> None:
     _print_detail_header("Config Details", model_config.id)
     _print_detail_line("ID", model_config.id)
@@ -213,7 +258,15 @@ def print_config_detail(model_config: Config) -> None:
         _print_detail_line("Draft model", model_config.draft_model)
     if channels := format_config_channels(model_config):
         _print_detail_line("Channels", channels)
+    if description := config_description(model_config):
+        _print_detail_line("Description", escape(description))
+    _print_detail_line("Engine", config_engine(model_config))
     _print_detail_footer()
+
+    if engine := custom_engine_lines(model_config):
+        console.print("\nCustom engine:")
+        for line in engine:
+            console.print(line, highlight=False)
 
     if model_config.selectors:
         selectors_table = ListTable(show_lines=False)
