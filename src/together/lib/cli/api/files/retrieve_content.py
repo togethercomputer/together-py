@@ -132,8 +132,11 @@ async def retrieve_content(
             console.print_json(openapi_dumps(payload).decode("utf-8"))
         else:
             # Raw bytes: console.print would apply Rich markup, emoji codes and 80-column wrapping to file data.
-            sys.stdout.buffer.write(result)
-            sys.stdout.buffer.flush()
+            try:
+                sys.stdout.buffer.write(result)
+                sys.stdout.buffer.flush()
+            except BrokenPipeError:
+                console.on_broken_pipe()
         return
 
     if config.json:
