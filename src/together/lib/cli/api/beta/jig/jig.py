@@ -1723,13 +1723,9 @@ def _volume_with_content_hashes(jig: Jig, name: str) -> Volume:
     """The volume with the content hash of each of its files, or of none of them when the API cannot read them."""
     try:
         return jig.api.volumes.retrieve(name, extra_query={"content_hashes": True})
-    except (InternalServerError, APIConnectionError) as e:
+    except (InternalServerError, APIConnectionError):
         # the API reads the hashes from object storage file by file, and returns none unless it read them
         # all. Without them no file is known to be in storage already: all of them are uploaded
-        console.print(
-            f"\N{WARNING SIGN} Could not find out which files volume {name} already holds "
-            f"({_api_error_message(e)}): uploading all of them"
-        )
         return jig.api.volumes.retrieve(name)
 
 

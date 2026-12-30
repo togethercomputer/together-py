@@ -1049,7 +1049,6 @@ class TestBetaJigVolumes:
 
         assert result.exit_code == 0
         assert get_r.call_count == 2
-        assert "uploading all of them" in " ".join(result.output.split())
         assert not copy_r.called
         uploads = [json.loads(call.request.content.decode())["filename"] for call in cast("list[Call]", upload_r.calls)]
         assert sorted(uploads) == ["shared/4/a.bin", "shared/4/b.bin"]
