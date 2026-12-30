@@ -632,83 +632,43 @@ class TestBetaJigVolumes:
         assert result.exit_code == 0
 
     @pytest.mark.respx(base_url=base_url, assert_all_called=False)
-    @pytest.mark.parametrize("copy_status", [200, 404])
-    def test_update_copies_the_files_it_does_not_replace(
-        self, respx_mock: MockRouter, tmp_path: Path, cli_runner: CliRunner, copy_status: int
+    def test_update_leaves_out_the_files_that_are_not_in_the_source(
+        self, respx_mock: MockRouter, tmp_path: Path, cli_runner: CliRunner
     ) -> None:
         _write_jig_project(tmp_path)
         src = tmp_path / "newsrc"
         (src / "sub").mkdir(parents=True)
         (src / "sub" / "b.bin").write_bytes(b"\0")
-        (src / "empty").mkdir()
 
+        # the new version holds what the source directory does: nothing is carried over from this one
         content = {
             "type": "files",
             "source_prefix": "shared/3",
-            "files": [
-                {"name": "a.bin"},
-                {"name": "sub/b.bin"},
-                {"name": "sub/c.bin"},
-                # these cannot stay: the upload needs a directory at sub, and puts a file at sub/b.bin
-                {"name": "sub"},
-                {"name": "sub/b.bin/old"},
-                # these stay: nothing is uploaded for an empty directory, and names are case-sensitive
-                {"name": "empty"},
-                {"name": "SUB/B.BIN"},
-            ],
+            "files": [{"name": "a.bin"}, {"name": "sub/b.bin"}, {"name": "sub/c.bin"}],
         }
         respx_mock.get("/v1/deployments/storage/volumes/shared").mock(
             return_value=httpx.Response(200, json=_volume_api_body("shared", current_version=3, content=content))
         )
-        uploading = asyncio.Event()
-
-        async def copy(_request: httpx.Request) -> httpx.Response:
-            # files are copied while others upload, not before
-            await asyncio.wait_for(uploading.wait(), timeout=5)
-            return httpx.Response(copy_status, json={})
-
-        copy_r = respx_mock.post("/v1/storage/copy").mock(side_effect=copy)
+        copy_r = respx_mock.post("/v1/storage/copy").mock(return_value=httpx.Response(200, json={}))
+        upload_r = respx_mock.post("/v1/storage/upload-request").mock(
+            return_value=httpx.Response(200, json={"upload_url": {"url": f"{base_url}/put", "method": "PUT"}})
+        )
+        respx_mock.put("/put").mock(return_value=httpx.Response(200))
         patch_r = respx_mock.patch("/v1/deployments/storage/volumes/shared").mock(
             return_value=httpx.Response(200, json=_volume_api_body("shared", current_version=4))
         )
 
-        uploaded: list[tuple[Path, str]] = []
+        with _chdir(tmp_path):
+            result = cli_runner.invoke(
+                ["beta", "jig", "volumes", "update", "--name", "shared", "--source", str(src)],
+            )
 
-        class _FakeUploader:
-            def __init__(self, _client: object, _stored: object) -> None:
-                pass
-
-            async def upload_files(self, source: Path, prefix: str) -> None:
-                uploading.set()
-                if copy_status != 200:
-                    # still uploading when the copy fails
-                    await asyncio.sleep(3600)
-                uploaded.append((source, prefix))
-
-        with patch.object(_jig_mod, "Uploader", _FakeUploader):
-            with _chdir(tmp_path):
-                result = cli_runner.invoke(
-                    ["beta", "jig", "volumes", "update", "--name", "shared", "--source", str(src)],
-                )
-
-        if copy_status == 200:
-            # sub/b.bin is in the source directory, so it is uploaded rather than copied; and a path cannot
-            # be both a file and a directory, so what source has there replaces sub and sub/b.bin/old
-            copies = [json.loads(call.request.content.decode()) for call in cast("list[Call]", copy_r.calls)]
-            assert sorted(copies, key=lambda copy: copy["source"]) == [
-                {"source": "shared/3/SUB/B.BIN", "destination": "shared/4/SUB/B.BIN"},
-                {"source": "shared/3/a.bin", "destination": "shared/4/a.bin"},
-                {"source": "shared/3/empty", "destination": "shared/4/empty"},
-                {"source": "shared/3/sub/c.bin", "destination": "shared/4/sub/c.bin"},
-            ]
-            assert uploaded == [(src, "shared/4")]
-            assert patch_r.called
-            assert result.exit_code == 0
-        else:
-            # a file that cannot be carried over fails the update, and ends the upload there
-            assert uploaded == []
-            assert not patch_r.called
-            assert result.exit_code == 1
+        assert result.exit_code == 0
+        assert not copy_r.called
+        uploads = [json.loads(call.request.content.decode())["filename"] for call in cast("list[Call]", upload_r.calls)]
+        assert uploads == ["shared/4/sub/b.bin"]
+        patch_body = json.loads(cast(Call, patch_r.calls[0]).request.content.decode())
+        assert patch_body["content"] == {"type": "files", "source_prefix": "shared/4"}
 
     @pytest.mark.respx(base_url=base_url)
     def test_update_copies_the_source_files_the_volume_already_has(
@@ -755,10 +715,10 @@ class TestBetaJigVolumes:
 
         assert result.exit_code == 0
         assert get_r.calls.last.request.url.params["content_hashes"] == "true"
-        # storage copies the content it has, whatever its name there, along with the file that stays
+        # storage copies the content it has, whatever its name there. Nothing else is carried over:
+        # old-name.bin is not in the new version
         copies = [json.loads(call.request.content.decode()) for call in cast("list[Call]", copy_r.calls)]
         assert sorted(copies, key=lambda copy: copy["destination"]) == [
-            {"source": "shared/3/old-name.bin", "destination": "shared/4/old-name.bin"},
             {"source": "shared/3/old-name.bin", "destination": "shared/4/renamed.bin"},
             {"source": "shared/3/same.bin", "destination": "shared/4/same.bin"},
         ]
@@ -798,7 +758,7 @@ class TestBetaJigVolumes:
         assert "No files found" in result.output
 
     @pytest.mark.respx(base_url=base_url)
-    def test_update_copies_the_files_of_a_volume_without_a_source_prefix(
+    def test_update_copies_from_a_volume_without_a_source_prefix(
         self, respx_mock: MockRouter, tmp_path: Path, cli_runner: CliRunner
     ) -> None:
         _write_jig_project(tmp_path)
@@ -807,32 +767,53 @@ class TestBetaJigVolumes:
         (src / "b.bin").write_bytes(b"\0")
 
         # the API leaves an empty source_prefix out, and then lists every file of the project
-        content = {"type": "files", "files": [{"name": "models/a.bin"}]}
+        files = [{"name": "models/a.bin", "content_hash": content_hash(src / "b.bin")}]
         respx_mock.get("/v1/deployments/storage/volumes/shared").mock(
-            return_value=httpx.Response(200, json=_volume_api_body("shared", content=content))
+            return_value=httpx.Response(200, json=_volume_api_body("shared", content={"type": "files", "files": files}))
         )
         copy_r = respx_mock.post("/v1/storage/copy").mock(return_value=httpx.Response(200, json={}))
         respx_mock.patch("/v1/deployments/storage/volumes/shared").mock(
             return_value=httpx.Response(200, json=_volume_api_body("shared", current_version=1))
         )
 
-        class _FakeUploader:
-            def __init__(self, _client: object, _stored: object) -> None:
-                pass
-
-            async def upload_files(self, source: Path, prefix: str) -> None:
-                pass
-
-        with patch.object(_jig_mod, "Uploader", _FakeUploader):
-            with _chdir(tmp_path):
-                result = cli_runner.invoke(
-                    ["beta", "jig", "volumes", "update", "--name", "shared", "--source", str(src)],
-                )
+        with _chdir(tmp_path):
+            result = cli_runner.invoke(
+                ["beta", "jig", "volumes", "update", "--name", "shared", "--source", str(src)],
+            )
 
         assert [json.loads(call.request.content.decode()) for call in cast("list[Call]", copy_r.calls)] == [
-            {"source": "models/a.bin", "destination": "shared/1/models/a.bin"}
+            {"source": "models/a.bin", "destination": "shared/1/b.bin"}
         ]
         assert result.exit_code == 0
+
+    @pytest.mark.respx(base_url=base_url, assert_all_called=False)
+    def test_update_fails_when_a_copy_fails(
+        self, respx_mock: MockRouter, tmp_path: Path, cli_runner: CliRunner
+    ) -> None:
+        _write_jig_project(tmp_path)
+        src = tmp_path / "newsrc"
+        src.mkdir()
+        (src / "b.bin").write_bytes(b"\0")
+
+        files = [{"name": "b.bin", "content_hash": content_hash(src / "b.bin")}]
+        content = {"type": "files", "source_prefix": "shared/3", "files": files}
+        respx_mock.get("/v1/deployments/storage/volumes/shared").mock(
+            return_value=httpx.Response(200, json=_volume_api_body("shared", current_version=3, content=content))
+        )
+        copy_r = respx_mock.post("/v1/storage/copy").mock(return_value=httpx.Response(404, json={}))
+        patch_r = respx_mock.patch("/v1/deployments/storage/volumes/shared").mock(
+            return_value=httpx.Response(200, json=_volume_api_body("shared", current_version=4))
+        )
+
+        with _chdir(tmp_path):
+            result = cli_runner.invoke(
+                ["beta", "jig", "volumes", "update", "--name", "shared", "--source", str(src)],
+            )
+
+        # a file that cannot be put in the new version fails the update
+        assert copy_r.called
+        assert not patch_r.called
+        assert result.exit_code == 1
 
     @pytest.mark.respx(base_url=base_url, assert_all_called=False)
     @pytest.mark.parametrize("status", ["pending", "syncing"])
@@ -870,7 +851,7 @@ class TestBetaJigVolumes:
         assert "version 3 is still syncing. Wait for it to finish, then update again." in output
 
     @pytest.mark.respx(base_url=base_url, assert_all_called=False)
-    def test_update_keeps_nothing_from_a_failed_sync(
+    def test_update_replaces_a_version_that_failed_to_sync(
         self, respx_mock: MockRouter, tmp_path: Path, cli_runner: CliRunner
     ) -> None:
         _write_jig_project(tmp_path)
@@ -910,7 +891,6 @@ class TestBetaJigVolumes:
         patch_body = json.loads(cast(Call, patch_r.calls[0]).request.content.decode())
         assert patch_body["content"] == {"type": "files", "source_prefix": "shared/4"}
         assert result.exit_code == 0
-        assert "none of its files are kept" in " ".join(result.output.split())
 
 
 _MODEL_MOUNT_PYPROJECT = f"""[project]

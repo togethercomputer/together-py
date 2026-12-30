@@ -822,7 +822,7 @@ tg beta jig volumes --help
 # Create a volume and upload files from directory
 tg beta jig volumes create --name my-volume --source ./data
 
-# Add or replace files in a volume (its other files are kept, without uploading them again)
+# Update a volume with new files (files that have not changed are not uploaded again)
 tg beta jig volumes update --name my-volume --source ./data
 
 # Set volume mount path for deployment
