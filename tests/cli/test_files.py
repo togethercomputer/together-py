@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import json
 import importlib
+from types import SimpleNamespace
 from typing import Any
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -10,6 +11,7 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import pytest
 from respx import MockRouter
+from rich.console import Console
 
 from tests.cli.utils import CliRunner
 from together.lib.cli._track_cli import CliTrackingEvents
@@ -22,6 +24,7 @@ API_KEY = "0000000000000000000000000000000000000000"
 
 # Load upload submodule explicitly (importing `together.lib.cli.api.files` may not load it).
 _files_upload_cli = importlib.import_module("together.lib.cli.api.files.upload")
+_files_retrieve_content_cli = importlib.import_module("together.lib.cli.api.files.retrieve_content")
 
 FILE_ROW_NEWER = {
     "id": "file-newer",
@@ -235,7 +238,33 @@ class TestFilesRetrieveContent:
         result = cli_runner.invoke(["files", "retrieve-content", "file-1", "--stdout"])
         assert result.exit_code == 0
         # Rich loading status may leave a leading newline before body output
-        assert result.output.lstrip("\n") == "stdout-bytes\n"
+        assert result.output.lstrip("\n") == "stdout-bytes"
+
+    @pytest.mark.respx(base_url=base_url)
+    def test_stdout_is_not_rendered_as_markup(self, respx_mock: MockRouter, cli_runner: CliRunner) -> None:
+        content = ('{"text": "[x] done :smile: ' + "word " * 30 + '[/end]"}\n').encode()
+        respx_mock.get("/v1/files/file-1/content").mock(return_value=httpx.Response(200, content=content))
+        result = cli_runner.invoke(["files", "retrieve-content", "file-1", "--stdout"])
+        assert result.exit_code == 0
+        assert result.output.lstrip("\n") == content.decode()
+
+    @pytest.mark.respx(base_url=base_url)
+    def test_stdout_closed_early_ends_without_an_error(
+        self, respx_mock: MockRouter, cli_runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def closed_pipe(_data: bytes) -> int:
+            raise BrokenPipeError
+
+        def exit_like_rich(_console: Console) -> None:
+            raise SystemExit(1)
+
+        respx_mock.get("/v1/files/file-1/content").mock(return_value=httpx.Response(200, content=b"stdout-bytes"))
+        stdout = SimpleNamespace(buffer=SimpleNamespace(write=closed_pipe))
+        monkeypatch.setattr(_files_retrieve_content_cli, "sys", SimpleNamespace(stdout=stdout))
+        monkeypatch.setattr(Console, "on_broken_pipe", exit_like_rich)
+        result = cli_runner.invoke(["files", "retrieve-content", "file-1", "--stdout"])
+        assert result.exit_code == 1
+        assert result.output.strip() == ""
 
     def test_specifying_both_output_and_stdout(self, tmp_path: Path, cli_runner: CliRunner) -> None:
         out = tmp_path / "should-not-exist.bin"
