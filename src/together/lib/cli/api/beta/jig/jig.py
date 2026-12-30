@@ -82,7 +82,7 @@ BUILDX_CACHE_MIN_FREE_BYTES = 50 * 1024**3
 # Server-side copies of the files a volume update does not have to upload: how many run at once, how
 # long one may take (seconds; the copy of a large file takes minutes) and how often a failed one is
 # tried again
-_COPY_CONCURRENCY = 8
+_COPY_CONCURRENCY = 4
 _COPY_TIMEOUT = 600
 _COPY_RETRIES = 1
 
