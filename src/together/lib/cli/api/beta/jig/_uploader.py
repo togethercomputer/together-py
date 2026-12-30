@@ -48,6 +48,23 @@ def local_files(source_path: Path) -> dict[str, Path]:
     return {path.relative_to(source_path).as_posix(): path for path in source_path.rglob("*") if path.is_file()}
 
 
+class SourceChangedError(Exception):
+    """The directory that is being uploaded is not as it was when the upload started."""
+
+
+def file_states(source_path: Path) -> dict[Path, tuple[int, int]]:
+    """The size and the modification time of each file that an upload of source_path sends.
+
+    A file that is written to has another one of them afterwards, which is how an upload tells that its
+    source changed under it.
+    """
+    states: dict[Path, tuple[int, int]] = {}
+    for path in local_files(source_path).values():
+        stat = path.stat()
+        states[path] = (stat.st_size, stat.st_mtime_ns)
+    return states
+
+
 def content_hash(path: Path, stop: threading.Event | None = None) -> str:
     """The hash that a file is uploaded with, by which a later upload can tell that storage already has its content.
 
@@ -108,6 +125,8 @@ class Uploader:
         self.http_client: httpx.AsyncClient
         # set when the upload ends, for the threads that are hashing files
         self.stopped = threading.Event()
+        # the source files as they were when the upload started
+        self.source_states: dict[Path, tuple[int, int]] = {}
 
     def update_progress(self) -> None:
         spinner = next(self.spinner_iter)
@@ -161,9 +180,10 @@ class Uploader:
         self.hash_semaphore = asyncio.Semaphore(HASH_CONCURRENCY_LIMIT)
         self.memory_semaphore = asyncio.Semaphore(MAX_IN_MEMORY_CHUNKS)
         self.progress_lock = asyncio.Lock()
+        self.source_states = file_states(source_path)
         files_to_upload: list[tuple[Path, str, int]] = [
-            (file_path, f"{remote_prefix}/{name}", file_path.stat().st_size)
-            for name, file_path in local_files(source_path).items()
+            (file_path, f"{remote_prefix}/{file_path.relative_to(source_path).as_posix()}", size)
+            for file_path, (size, _) in self.source_states.items()
         ]
 
         if not files_to_upload:
@@ -188,8 +208,40 @@ class Uploader:
                 self.spinner_running = False
                 await spinner_task
 
+        # Each file was as it was at the start when it was read. If the directory is still what it was
+        # then, what was uploaded is the directory as it is now, and not a mix of two states of it
+        try:
+            states = file_states(source_path)
+        except OSError:  # a file was removed while they were listed
+            states = {}
+        if states != self.source_states:
+            changed = sorted(
+                path.relative_to(source_path).as_posix()
+                for path in self.source_states.keys() | states.keys()
+                if self.source_states.get(path) != states.get(path)
+            )
+            more = f" and {len(changed) - 3} more" if len(changed) > 3 else ""
+            raise SourceChangedError(
+                f"{source_path} changed while it was being uploaded ({', '.join(changed[:3])}{more})"
+            )
+
         elapsed_time = time.time() - self.start_time
         rich_print(f"\n\N{CHECK MARK} Upload completed in {elapsed_time:.1f} seconds")
+
+    def check_unchanged(self, file_path: Path) -> None:
+        """Fail the upload if a file is not as it was when the upload started.
+
+        A file is checked once it has been read: what was read is then what the file held all along, and
+        the hash it is uploaded with is the hash of what is uploaded.
+        """
+        try:
+            stat = file_path.stat()
+        except OSError:
+            state = None
+        else:
+            state = (stat.st_size, stat.st_mtime_ns)
+        if state != self.source_states[file_path]:
+            raise SourceChangedError(f"{file_path} changed while it was being uploaded")
 
     async def upload_file_with_retry(self, file_path: Path, remote_path: str, file_size: int) -> None:
         multipart = file_size >= self.multipart_threshold
@@ -201,6 +253,7 @@ class Uploader:
             async with self.hash_semaphore:
                 await self.increment_progress(0, f"{remote_path} (hashing)")
                 file_hash = await asyncio.to_thread(content_hash, file_path, self.stopped)
+            self.check_unchanged(file_path)
             if file_hash in self.stored:
                 await self._copy(self.stored[file_hash], remote_path, file_size)
                 return
@@ -218,6 +271,8 @@ class Uploader:
                     stored_at = await self._upload_file_simple(file_path, remote_path, file_size)
                 break
             except Exception as e:
+                # another attempt cannot upload a file that is no longer what the upload started with
+                self.check_unchanged(file_path)
                 # Rollback to snapshot on failure
                 async with self.progress_lock:
                     self.uploaded_bytes = snapshot_bytes
@@ -247,6 +302,7 @@ class Uploader:
         async with self.semaphore:
             # read once, and hashed from memory
             file_data, file_hash = await asyncio.to_thread(read_with_hash, file_path)
+            self.check_unchanged(file_path)
             if file_hash in self.stored:
                 return self.stored[file_hash]
 
@@ -294,6 +350,8 @@ class Uploader:
 
         try:
             completed_parts = await self._upload_parts(file_path, part_urls)
+            # the parts are not made into a file if they are not what was hashed
+            self.check_unchanged(file_path)
 
             self.client._client.post(
                 "/v1/storage/multipart/complete",

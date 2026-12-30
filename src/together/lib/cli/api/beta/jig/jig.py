@@ -56,7 +56,7 @@ from together.lib.cli.utils._json_mode import (
     exit_with_message,
     suppress_human_output,
 )
-from together.lib.cli.api.beta.jig._uploader import Uploader, local_files
+from together.lib.cli.api.beta.jig._uploader import Uploader, SourceChangedError, local_files
 from together.lib.cli.utils._mock_pagination import AfterParameter, mock_pagination
 
 if TYPE_CHECKING or sys.version_info < (3, 11):
@@ -1755,7 +1755,10 @@ def volumes_update(jig: Jig, name: str, source: Path) -> None:
     remote_prefix = f"{name}/{new_version}"
 
     console.print(f"\N{INFORMATION SOURCE} Uploading files for volume {name}")
-    _asyncio_run_upload(_copy_and_upload(jig, volume, source, remote_prefix))
+    try:
+        _asyncio_run_upload(_copy_and_upload(jig, volume, source, remote_prefix))
+    except SourceChangedError as e:
+        raise JigError(f"{e}. Volume {name} was not updated: update it again once the files no longer change") from None
 
     console.print(f"\N{INFORMATION SOURCE} Updating volume {name}, version {new_version} from {source}")
     jig.api.volumes.update(name, content={"type": "files", "source_prefix": remote_prefix})

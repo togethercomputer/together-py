@@ -23,7 +23,7 @@ import together.lib.cli.api.beta.jig._uploader as _uploader_mod
 from together import Together
 from tests.cli.utils import CliRunner
 from together.types.beta.deployment import ModelMount as DeploymentModelMount
-from together.lib.cli.api.beta.jig._uploader import Uploader, content_hash
+from together.lib.cli.api.beta.jig._uploader import Uploader, SourceChangedError, content_hash, read_with_hash
 
 base_url = os.environ.get("TEST_API_BASE_URL", "http://127.0.0.1:4010")
 
@@ -242,6 +242,91 @@ async def test_progress_says_when_a_file_is_hashed_and_when_it_is_copied(
     assert "vol/1/weights.bin (hashing)" in progress[0]
     assert "vol/1/weights.bin (copying in storage)" in progress[0]
     assert "(1/1 files)" in capsys.readouterr().out
+
+
+def _write_later(path: Path, content: bytes) -> None:
+    """Write a file as if a while after it was last written: file systems differ in how finely they tell time."""
+    modified = path.stat().st_mtime_ns if path.exists() else time.time_ns()
+    path.write_bytes(content)
+    os.utime(path, ns=(modified + 10**9, modified + 10**9))
+
+
+@pytest.mark.respx(base_url=base_url, assert_all_called=False)
+async def test_a_file_that_changes_before_it_is_read_fails_the_upload(respx_mock: MockRouter, tmp_path: Path) -> None:
+    (tmp_path / "config.json").write_bytes(b"{}")
+    simple = respx_mock.post("/v1/storage/upload-request").mock(return_value=httpx.Response(500))
+
+    def read_changed(path: Path) -> tuple[bytes, str]:
+        _write_later(path, b"[]")  # the same size
+        return read_with_hash(path)
+
+    with patch.object(_uploader_mod, "read_with_hash", read_changed):
+        with Together(base_url=base_url, api_key="test-key") as client:
+            with pytest.raises(SourceChangedError, match="config.json changed while it was being uploaded"):
+                await Uploader(client).upload_files(tmp_path, "vol/1")
+
+    # not uploaded, and not tried again
+    assert not simple.called
+
+
+@pytest.mark.respx(base_url=base_url, assert_all_called=False)
+async def test_a_file_that_changes_while_its_parts_upload_is_not_completed(
+    respx_mock: MockRouter, tmp_path: Path
+) -> None:
+    (tmp_path / "weights.bin").write_bytes(b"weights")
+
+    def upload_part(_request: httpx.Request) -> httpx.Response:
+        _write_later(tmp_path / "weights.bin", b"WEIGHTS")
+        return httpx.Response(200, headers={"ETag": '"etag-1"'})
+
+    part = {"part_number": 1, "url": f"{base_url}/part/1", "method": "PUT"}
+    init = respx_mock.post("/v1/storage/multipart/init").mock(
+        return_value=httpx.Response(200, json={"upload_id": "upload-1", "part_upload_urls": [part]})
+    )
+    respx_mock.put("/part/1").mock(side_effect=upload_part)
+    complete = respx_mock.post("/v1/storage/multipart/complete").mock(return_value=httpx.Response(200, json={}))
+    abort = respx_mock.post("/v1/storage/multipart/abort").mock(return_value=httpx.Response(200, json={}))
+
+    with patch.object(Uploader, "multipart_threshold", 1), Together(base_url=base_url, api_key="test-key") as client:
+        with pytest.raises(SourceChangedError, match="weights.bin changed while it was being uploaded"):
+            await Uploader(client).upload_files(tmp_path, "vol/1")
+
+    # storage would have held the new content under the hash of the old: the parts are dropped instead
+    assert init.call_count == 1
+    assert not complete.called
+    assert json.loads(abort.calls.last.request.content) == {"filename": "vol/1/weights.bin", "upload_id": "upload-1"}
+
+
+@pytest.mark.respx(base_url=base_url)
+@pytest.mark.parametrize("change", ["added", "removed", "changed"])
+async def test_a_directory_that_changes_after_its_files_are_read_fails_the_upload(
+    respx_mock: MockRouter, tmp_path: Path, change: str
+) -> None:
+    for name in ("a.bin", "b.bin"):
+        (tmp_path / name).write_bytes(name.encode())
+    (tmp_path / "sub").mkdir()
+    changed = tmp_path / "sub" / "new.bin" if change == "added" else tmp_path / "a.bin"
+    uploaded = 0
+
+    def upload(_request: httpx.Request) -> httpx.Response:
+        nonlocal uploaded
+        uploaded += 1
+        if uploaded == 2:  # both files have been read
+            changed.unlink() if change == "removed" else _write_later(changed, b"other")
+        return httpx.Response(200)
+
+    upload_url = {"url": f"{base_url}/put", "method": "PUT"}
+    respx_mock.post("/v1/storage/upload-request").mock(
+        return_value=httpx.Response(200, json={"upload_url": upload_url})
+    )
+    respx_mock.put("/put").mock(side_effect=upload)
+
+    with Together(base_url=base_url, api_key="test-key") as client:
+        with pytest.raises(SourceChangedError) as error:
+            await Uploader(client).upload_files(tmp_path, "vol/1")
+
+    name = changed.relative_to(tmp_path).as_posix()
+    assert str(error.value) == f"{tmp_path} changed while it was being uploaded ({name})"
 
 
 @pytest.mark.respx(base_url=base_url, assert_all_called=False)
@@ -971,6 +1056,41 @@ class TestBetaJigVolumes:
         assert json.loads(patch_r.calls.last.request.content) == {
             "content": {"type": "files", "source_prefix": "shared/4"}
         }
+
+    @pytest.mark.respx(base_url=base_url, assert_all_called=False)
+    def test_update_fails_when_the_source_changes_while_it_is_uploaded(
+        self, respx_mock: MockRouter, tmp_path: Path, cli_runner: CliRunner
+    ) -> None:
+        _write_jig_project(tmp_path)
+        src = tmp_path / "newsrc"
+        src.mkdir()
+        (src / "a.bin").write_bytes(b"a")
+
+        def upload(_request: httpx.Request) -> httpx.Response:
+            _write_later(src / "a.bin", b"b")
+            return httpx.Response(200)
+
+        respx_mock.get("/v1/deployments/storage/volumes/shared").mock(
+            return_value=httpx.Response(200, json=_volume_api_body("shared", current_version=3))
+        )
+        respx_mock.post("/v1/storage/upload-request").mock(
+            return_value=httpx.Response(200, json={"upload_url": {"url": f"{base_url}/put", "method": "PUT"}})
+        )
+        respx_mock.put("/put").mock(side_effect=upload)
+        patch_r = respx_mock.patch("/v1/deployments/storage/volumes/shared").mock(
+            return_value=httpx.Response(200, json=_volume_api_body("shared", current_version=4))
+        )
+
+        with _chdir(tmp_path):
+            result = cli_runner.invoke(
+                ["beta", "jig", "volumes", "update", "--name", "shared", "--source", str(src)],
+            )
+
+        # the volume keeps its version: the next one would not have been the directory at any one time
+        assert result.exit_code == 1
+        assert not patch_r.called
+        output = "".join(result.output.split())  # the console wraps long lines, and paths anywhere
+        assert "changedwhileitwasbeinguploaded(a.bin).Volumesharedwasnotupdated" in output
 
     @pytest.mark.respx(base_url=base_url, assert_all_called=False)
     def test_update_of_a_volume_that_does_not_exist(
