@@ -408,6 +408,38 @@ class TestBetaJigLogs:
         assert request.url.params["version"] == "v2"
         assert result.exit_code == 0
 
+    @pytest.mark.respx(base_url=base_url)
+    def test_logs_are_not_rendered_as_markup(
+        self, respx_mock: MockRouter, tmp_path: Path, cli_runner: CliRunner
+    ) -> None:
+        _write_jig_project(tmp_path)
+        lines = ["[2024-05-01 10:00:00] [INFO] serving :smile: " + "word " * 30 + "end", "see [/etc/app] done"]
+        respx_mock.get(f"/v1/deployments/{_DEPLOY_NAME}/logs").mock(
+            return_value=httpx.Response(200, json={"lines": lines})
+        )
+
+        with _chdir(tmp_path):
+            result = cli_runner.invoke(["beta", "jig", "logs"])
+
+        assert result.exit_code == 0
+        assert result.output.strip("\n") == "\n".join(lines)
+
+    @pytest.mark.respx(base_url=base_url)
+    def test_follow_logs_are_not_rendered_as_markup(
+        self, respx_mock: MockRouter, tmp_path: Path, cli_runner: CliRunner
+    ) -> None:
+        _write_jig_project(tmp_path)
+        lines = ["[2024-05-01 10:00:00] [INFO] serving :smile:", "see [/etc/app] done"]
+        respx_mock.get(f"/v1/deployments/{_DEPLOY_NAME}/logs").mock(
+            return_value=httpx.Response(200, content=(json.dumps({"lines": lines}) + "\n").encode())
+        )
+
+        with _chdir(tmp_path):
+            result = cli_runner.invoke(["beta", "jig", "logs", "--follow"])
+
+        assert result.exit_code == 0
+        assert result.output.strip("\n") == "\n".join(lines)
+
 
 class TestBetaJigVolumes:
     @pytest.mark.respx(base_url=base_url)

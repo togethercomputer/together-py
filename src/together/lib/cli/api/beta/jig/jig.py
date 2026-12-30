@@ -1116,7 +1116,7 @@ Note: Additional replicas may still be scaling up.""")
                         if is_json_mode():
                             raise CliDiagnosticExit(f"Deployment container is crash looping\n{logs}")
                         console.print(f"\N{CROSS MARK} [{rid}] Container is crash looping")
-                        console.print(logs)
+                        console.print(logs, markup=False, emoji=False, soft_wrap=True)
                         raise CliDiagnosticExit("Deployment container is crash looping")
 
                     if event.volume_preload_status:
@@ -1144,7 +1144,7 @@ Note: Additional replicas may still be scaling up.""")
                                 )
                             console.print(f"Deployment '{self.name}' may still be in progress.")
                             console.print(f"\N{CROSS MARK} [{rid}] Running but not ready after {_TRACK_READY_TIMEOUT}s")
-                            console.print(logs)
+                            console.print(logs, markup=False, emoji=False, soft_wrap=True)
                             raise CliDiagnosticExit(
                                 "Deployment container was running but did not become ready before timeout"
                             )
@@ -1204,7 +1204,7 @@ Run 'jig status' to check current state.""")
                 for line in stream.iter_lines():
                     if line:
                         log_lines = json.loads(line).get("lines", [])
-                        console.print("\n".join(log_lines))
+                        console.print("\n".join(log_lines), markup=False, emoji=False, soft_wrap=True)
         except KeyboardInterrupt:
             console.print("\nStopped following logs")
         except (ConnectionError, OSError) as e:
@@ -1366,7 +1366,7 @@ def _print_cli_result(result: Any) -> None:
     if result is None:
         return
     if isinstance(result, str):
-        console.print(result)
+        console.print(result, markup=False, emoji=False, soft_wrap=True)
         return
     if hasattr(result, "json") and callable(result.json):
         console.print_json(openapi_dumps(result.json()).decode("utf-8"))
