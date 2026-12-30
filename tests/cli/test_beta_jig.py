@@ -17,6 +17,7 @@ from respx import MockRouter
 from respx.models import Call
 
 import together.lib.cli.api.beta.jig.jig as _jig_mod
+import together.lib.cli.api.beta.jig._uploader as _uploader_mod
 from together import Together
 from tests.cli.utils import CliRunner
 from together.types.beta.deployment import ModelMount as DeploymentModelMount
@@ -186,6 +187,44 @@ async def test_uploads_carry_the_hash_of_their_content(respx_mock: MockRouter, t
         "parts_count": 1,
         "content_hash": content_hash(tmp_path / "weights.bin"),
     }
+
+
+@pytest.mark.respx(base_url=base_url, assert_all_called=False)
+@pytest.mark.parametrize("stored", [False, True])
+async def test_a_file_below_the_multipart_threshold_is_read_once(
+    respx_mock: MockRouter, tmp_path: Path, stored: bool
+) -> None:
+    (tmp_path / "config.json").write_bytes(b"{}")
+    file_hash = content_hash(tmp_path / "config.json")
+    upload_url = {"url": f"{base_url}/put", "method": "PUT"}
+    simple = respx_mock.post("/v1/storage/upload-request").mock(
+        return_value=httpx.Response(200, json={"upload_url": upload_url})
+    )
+    put = respx_mock.put("/put").mock(return_value=httpx.Response(200))
+    copies: list[tuple[str, str]] = []
+
+    async def copy(stored_at: str, remote_path: str) -> None:
+        copies.append((stored_at, remote_path))
+
+    # content_hash reads a file a first time to hash it, which is how files that are uploaded in parts are hashed
+    hashed_first = patch.object(_uploader_mod, "content_hash", side_effect=AssertionError("read to be hashed"))
+    with hashed_first, patch.object(Path, "read_bytes", autospec=True, side_effect=Path.read_bytes) as read:
+        with Together(base_url=base_url, api_key="test-key") as client:
+            uploader = Uploader(client, {file_hash: "vol/0/old.json"} if stored else {}, copy)
+            await uploader.upload_files(tmp_path, "vol/1")
+
+    assert [call.args[0] for call in read.call_args_list] == [tmp_path / "config.json"]
+    if stored:
+        # storage copies the content it has, and nothing is uploaded
+        assert copies == [("vol/0/old.json", "vol/1/config.json")]
+        assert not simple.called and not put.called
+    else:
+        assert not copies
+        assert json.loads(simple.calls.last.request.content) == {
+            "filename": "vol/1/config.json",
+            "content_hash": file_hash,
+        }
+        assert put.calls.last.request.content == b"{}"
 
 
 def _secret_api_body(name: str, **extra: object) -> dict[str, object]:
@@ -613,7 +652,7 @@ class TestBetaJigVolumes:
         uploaded: list[tuple[Path, str]] = []
 
         class _FakeUploader:
-            def __init__(self, _client: object, _stored: object) -> None:
+            def __init__(self, _client: object, _stored: object, _copy: object) -> None:
                 pass
 
             async def upload_files(self, source: Path, prefix: str) -> None:
@@ -960,7 +999,7 @@ class TestBetaJigVolumes:
         uploaded: list[tuple[Path, str]] = []
 
         class _FakeUploader:
-            def __init__(self, _client: object, _stored: object) -> None:
+            def __init__(self, _client: object, _stored: object, _copy: object) -> None:
                 pass
 
             async def upload_files(self, source: Path, prefix: str) -> None:

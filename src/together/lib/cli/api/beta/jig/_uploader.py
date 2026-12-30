@@ -7,7 +7,7 @@ import sys
 import time
 import asyncio
 import itertools
-from typing import Any, Callable, Awaitable
+from typing import Any, Mapping, Callable, Awaitable
 from pathlib import Path
 
 import httpx
@@ -56,6 +56,12 @@ def content_hash(path: Path) -> str:
     return f"xxh3-128:{digest.hexdigest()}"
 
 
+def read_with_hash(path: Path) -> tuple[bytes, str]:
+    """The content of a file that is small enough to hold in memory, with what content_hash gives for the file."""
+    data = path.read_bytes()
+    return data, f"xxh3-128:{xxhash.xxh3_128(data).hexdigest()}"
+
+
 class Uploader:
     """Helper to handle file upload"""
 
@@ -63,11 +69,19 @@ class Uploader:
     multipart_threshold = MULTIPART_THRESHOLD_MB * 1024 * 1024
     spinner_chars = "|/-\\"
 
-    def __init__(self, client: Together, stored: Callable[[str, str], Awaitable[bool]] | None = None) -> None:
+    def __init__(
+        self,
+        client: Together,
+        stored: Mapping[str, str] | None = None,
+        copy: Callable[[str, str], Awaitable[None]] | None = None,
+    ) -> None:
         self.client = client
-        # asked about each file once it is hashed, with its remote path and content hash: puts the file
-        # there and returns True if storage already has that content, and the file is then not uploaded
-        self.stored = stored
+        # where storage already has content, by content hash, and what has storage copy it from there to a
+        # remote path: a file with such content is not uploaded
+        if stored and copy is None:
+            raise ValueError("content that storage already has is of no use without a way to copy it")
+        self.stored = stored or {}
+        self.copy = copy
         # progress
         self.start_time = time.time()
         self.completed_files = 0
@@ -163,24 +177,30 @@ class Uploader:
         rich_print(f"\n\N{CHECK MARK} Upload completed in {elapsed_time:.1f} seconds")
 
     async def upload_file_with_retry(self, file_path: Path, remote_path: str, file_size: int) -> None:
-        # files are hashed while others upload, largest first
-        async with self.hash_semaphore:
-            file_hash = await asyncio.to_thread(content_hash, file_path)
-        if self.stored and await self.stored(remote_path, file_hash):
-            await self.increment_progress(file_size, remote_path, file_complete=True)
-            return
+        multipart = file_size >= self.multipart_threshold
+        file_hash = ""
+        if multipart:
+            # A multipart upload is given the hash before its first part, so a large file is read twice: to
+            # hash it, which happens while other files upload, and then to upload it. Only a file that
+            # storage does not have is read the second time.
+            async with self.hash_semaphore:
+                file_hash = await asyncio.to_thread(content_hash, file_path)
+            if file_hash in self.stored:
+                await self._copy(self.stored[file_hash], remote_path, file_size)
+                return
 
+        stored_at: str | None = None
         for attempt in range(MAX_UPLOAD_RETRIES):
             # Snapshot progress before attempt
             async with self.progress_lock:
                 snapshot_bytes = self.uploaded_bytes
 
             try:
-                if file_size >= self.multipart_threshold:
+                if multipart:
                     await self._upload_file_multipart(file_path, remote_path, file_size, file_hash)
                 else:
-                    await self._upload_file_simple(file_path, remote_path, file_size, file_hash)
-                return
+                    stored_at = await self._upload_file_simple(file_path, remote_path, file_size)
+                break
             except Exception as e:
                 # Rollback to snapshot on failure
                 async with self.progress_lock:
@@ -191,15 +211,28 @@ class Uploader:
                     ) from e
                 await asyncio.sleep(1 * (attempt + 1))
 
+        if stored_at is not None:
+            await self._copy(stored_at, remote_path, file_size)
+
+    async def _copy(self, stored_at: str, remote_path: str, file_size: int) -> None:
+        """Have storage copy the content it has at stored_at to remote_path, in place of an upload of the file"""
+        assert self.copy is not None
+        await self.copy(stored_at, remote_path)
+        await self.increment_progress(file_size, remote_path, file_complete=True)
+
     async def _upload_file_simple(
         self,
         file_path: Path,
         remote_path: str,
         file_size: int,
-        file_hash: str,
-    ) -> None:
-        """Upload a single file using simple upload"""
+    ) -> str | None:
+        """Upload a single file using simple upload, unless storage already has its content: returns where"""
         async with self.semaphore:
+            # read once, and hashed from memory
+            file_data, file_hash = await asyncio.to_thread(read_with_hash, file_path)
+            if file_hash in self.stored:
+                return self.stored[file_hash]
+
             response = self.client._client.post(
                 "/v1/storage/upload-request",
                 json={"filename": remote_path, "content_hash": file_hash},
@@ -212,8 +245,6 @@ class Uploader:
             method = upload_data["upload_url"]["method"]
             headers = upload_data["upload_url"].get("headers", {})
 
-            file_data = await asyncio.to_thread(Path(file_path).read_bytes)
-
             try:
                 resp = await self.http_client.request(method, upload_url, content=file_data, headers=headers)
                 resp.raise_for_status()
@@ -221,6 +252,7 @@ class Uploader:
                 raise RuntimeError(f"Failed to upload {remote_path}: {e}") from e
 
             await self.increment_progress(max(file_size, 1), remote_path, file_complete=True)
+            return None
 
     async def _upload_file_multipart(
         self,

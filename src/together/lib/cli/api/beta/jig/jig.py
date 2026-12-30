@@ -1695,29 +1695,26 @@ async def _copy_and_upload(jig: Jig, volume: Volume, source: Path, remote_prefix
         for f in (content and content.files) or []
         if f.name and (content_hash := getattr(f, "content_hash", None))
     }
-    already_stored: list[str] = []
+    copied: list[str] = []
 
     limit = asyncio.Semaphore(_COPY_CONCURRENCY)
     async with _async_twin(jig.together) as client:
 
-        async def stored(remote_path: str, content_hash: str) -> bool:
-            if content_hash not in by_hash:
-                return False
+        async def copy(stored_at: str, remote_path: str) -> None:
             async with limit:
                 await client.post(
                     "/v1/storage/copy",
-                    body={"source": by_hash[content_hash], "destination": remote_path},
+                    body={"source": stored_at, "destination": remote_path},
                     cast_to=httpx.Response,
                     options={"timeout": _COPY_TIMEOUT, "max_retries": _COPY_RETRIES},
                 )
-            already_stored.append(remote_path)
-            return True
+            copied.append(remote_path)
 
-        uploader = Uploader(jig.together, stored)
+        uploader = Uploader(jig.together, by_hash, copy)
         await uploader.upload_files(source, remote_prefix)
-    if already_stored:
+    if copied:
         console.print(
-            f"\N{INFORMATION SOURCE} {len(already_stored)} of the {uploader.total_files} files were already in the "
+            f"\N{INFORMATION SOURCE} {len(copied)} of the {uploader.total_files} files were already in the "
             "current version and were not uploaded again"
         )
 
