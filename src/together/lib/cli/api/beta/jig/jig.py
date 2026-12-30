@@ -33,7 +33,13 @@ from cyclopts import Parameter
 
 from together import Together, AsyncTogether
 from together._types import Omit, omit
-from together._exceptions import APIError, NotFoundError, AuthenticationError
+from together._exceptions import (
+    APIError,
+    NotFoundError,
+    APIConnectionError,
+    AuthenticationError,
+    InternalServerError,
+)
 from together._utils._json import openapi_dumps
 from together.lib.cli.utils._exit import CliDiagnosticExit
 from together.lib.cli.utils._debug import is_enabled
@@ -1716,13 +1722,27 @@ async def _copy_and_upload(jig: Jig, volume: Volume, source: Path, remote_prefix
         )
 
 
+def _volume_with_content_hashes(jig: Jig, name: str) -> Volume:
+    """The volume with the content hash of each of its files, or of none of them when the API cannot read them."""
+    try:
+        return jig.api.volumes.retrieve(name, extra_query={"content_hashes": True})
+    except (InternalServerError, APIConnectionError) as e:
+        # the API reads the hashes from object storage file by file, and returns none unless it read them
+        # all. Without them no file is known to be in storage already: all of them are uploaded
+        console.print(
+            f"\N{WARNING SIGN} Could not find out which files volume {name} already holds "
+            f"({_api_error_message(e)}): uploading all of them"
+        )
+        return jig.api.volumes.retrieve(name)
+
+
 def volumes_update(jig: Jig, name: str, source: Path) -> None:
     """Update a volume: its next version holds the files in source, of which only the changed ones are uploaded"""
     if not local_files(source):
         raise JigError(f"No files found in {source}")
 
     try:
-        volume = jig.api.volumes.retrieve(name, extra_query={"content_hashes": True})
+        volume = _volume_with_content_hashes(jig, name)
     except NotFoundError:
         raise JigError(f"Volume {name} not found") from None
 

@@ -834,6 +834,74 @@ class TestBetaJigVolumes:
         assert result.exit_code == (0 if updated else 1)
 
     @pytest.mark.respx(base_url=base_url, assert_all_called=False)
+    @pytest.mark.parametrize("failure", [500, 504, httpx.ConnectError("connection reset")])
+    def test_update_uploads_every_file_when_the_content_hashes_cannot_be_read(
+        self, respx_mock: MockRouter, tmp_path: Path, cli_runner: CliRunner, failure: int | Exception
+    ) -> None:
+        _write_jig_project(tmp_path)
+        src = tmp_path / "newsrc"
+        src.mkdir()
+        for name in ("a", "b"):
+            (src / f"{name}.bin").write_bytes(name.encode())
+
+        def volume(request: httpx.Request) -> httpx.Response:
+            if "content_hashes" not in request.url.params:
+                # the files of the volume, none with a hash
+                content = {"type": "files", "source_prefix": "shared/3", "files": [{"name": "a.bin"}]}
+                return httpx.Response(200, json=_volume_api_body("shared", current_version=3, content=content))
+            if isinstance(failure, Exception):
+                raise failure
+            return httpx.Response(failure, json={"error": {"message": "failed to read content hashes"}})
+
+        get_r = respx_mock.get("/v1/deployments/storage/volumes/shared").mock(side_effect=volume)
+        copy_r = respx_mock.post("/v1/storage/copy").mock(return_value=httpx.Response(200, json={}))
+        upload_r = respx_mock.post("/v1/storage/upload-request").mock(
+            return_value=httpx.Response(200, json={"upload_url": {"url": f"{base_url}/put", "method": "PUT"}})
+        )
+        respx_mock.put("/put").mock(return_value=httpx.Response(200))
+        patch_r = respx_mock.patch("/v1/deployments/storage/volumes/shared").mock(
+            return_value=httpx.Response(200, json=_volume_api_body("shared", current_version=4))
+        )
+
+        with _chdir(tmp_path):
+            result = cli_runner.invoke(
+                ["beta", "jig", "volumes", "update", "--name", "shared", "--source", str(src)],
+            )
+
+        assert result.exit_code == 0
+        assert get_r.call_count == 2
+        assert "uploading all of them" in " ".join(result.output.split())
+        assert not copy_r.called
+        uploads = [json.loads(call.request.content.decode())["filename"] for call in cast("list[Call]", upload_r.calls)]
+        assert sorted(uploads) == ["shared/4/a.bin", "shared/4/b.bin"]
+        assert json.loads(patch_r.calls.last.request.content) == {
+            "content": {"type": "files", "source_prefix": "shared/4"}
+        }
+
+    @pytest.mark.respx(base_url=base_url, assert_all_called=False)
+    def test_update_of_a_volume_that_does_not_exist(
+        self, respx_mock: MockRouter, tmp_path: Path, cli_runner: CliRunner
+    ) -> None:
+        _write_jig_project(tmp_path)
+        (tmp_path / "newsrc").mkdir()
+        (tmp_path / "newsrc" / "a.bin").write_bytes(b"a")
+        get_r = respx_mock.get("/v1/deployments/storage/volumes/missing").mock(
+            return_value=httpx.Response(404, json={"error": {"message": "not found"}})
+        )
+        upload_r = respx_mock.post("/v1/storage/upload-request").mock(return_value=httpx.Response(500))
+
+        with _chdir(tmp_path):
+            result = cli_runner.invoke(
+                ["beta", "jig", "volumes", "update", "--name", "missing", "--source", str(tmp_path / "newsrc")],
+            )
+
+        assert result.exit_code == 1
+        assert "Volume missing not found" in " ".join(result.output.split())
+        # asked about once: only a failure to read the hashes is worth asking again without them
+        assert get_r.call_count == 1
+        assert not upload_r.called
+
+    @pytest.mark.respx(base_url=base_url, assert_all_called=False)
     @pytest.mark.parametrize("status", ["pending", "syncing"])
     def test_update_waits_for_a_sync_in_progress(
         self, respx_mock: MockRouter, tmp_path: Path, cli_runner: CliRunner, status: str
