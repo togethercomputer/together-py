@@ -235,7 +235,15 @@ class TestFilesRetrieveContent:
         result = cli_runner.invoke(["files", "retrieve-content", "file-1", "--stdout"])
         assert result.exit_code == 0
         # Rich loading status may leave a leading newline before body output
-        assert result.output.lstrip("\n") == "stdout-bytes\n"
+        assert result.output.lstrip("\n") == "stdout-bytes"
+
+    @pytest.mark.respx(base_url=base_url)
+    def test_stdout_is_not_rendered_as_markup(self, respx_mock: MockRouter, cli_runner: CliRunner) -> None:
+        content = ('{"text": "[x] done :smile: ' + "word " * 30 + '[/end]"}\n').encode()
+        respx_mock.get("/v1/files/file-1/content").mock(return_value=httpx.Response(200, content=content))
+        result = cli_runner.invoke(["files", "retrieve-content", "file-1", "--stdout"])
+        assert result.exit_code == 0
+        assert result.output.lstrip("\n") == content.decode()
 
     def test_specifying_both_output_and_stdout(self, tmp_path: Path, cli_runner: CliRunner) -> None:
         out = tmp_path / "should-not-exist.bin"
