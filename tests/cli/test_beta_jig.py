@@ -270,6 +270,37 @@ async def test_a_file_that_changes_before_it_is_read_fails_the_upload(respx_mock
 
 
 @pytest.mark.respx(base_url=base_url, assert_all_called=False)
+async def test_what_is_printed_after_the_progress_line_starts_on_a_line_of_its_own(
+    respx_mock: MockRouter, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "config.json").write_bytes(b"{}")
+    respx_mock.post("/v1/storage/upload-request").mock(
+        return_value=httpx.Response(200, json={"upload_url": {"url": f"{base_url}/put", "method": "PUT"}})
+    )
+    respx_mock.put("/put").mock(return_value=httpx.Response(200))
+
+    with Together(base_url=base_url, api_key="test-key") as client:
+        await Uploader(client).upload_files(tmp_path, "vol/1")
+        # the line is rewritten in place, with a carriage return before each state of it and no line break
+        progress, outcome, rest = capsys.readouterr().out.split("\n")
+        assert progress.endswith("(1/1 files)\033[K")
+        assert outcome.startswith("\N{CHECK MARK} Upload completed in")
+        assert rest == ""
+
+        def read_changed(path: Path) -> tuple[bytes, str]:
+            _write_later(path, b"[]")
+            return read_with_hash(path)
+
+        with patch.object(_uploader_mod, "read_with_hash", read_changed):
+            with pytest.raises(SourceChangedError):
+                await Uploader(client).upload_files(tmp_path, "vol/2")
+        # the error that ended the upload is printed by whoever catches it: not at the end of the progress line
+        progress, rest = capsys.readouterr().out.split("\n")
+        assert progress.endswith("(0/1 files)\033[K")
+        assert rest == ""
+
+
+@pytest.mark.respx(base_url=base_url, assert_all_called=False)
 async def test_a_file_that_changes_while_its_parts_upload_is_not_completed(
     respx_mock: MockRouter, tmp_path: Path
 ) -> None:
@@ -1090,6 +1121,8 @@ class TestBetaJigVolumes:
         assert not patch_r.called
         output = "".join(result.output.split())  # the console wraps long lines, and paths anywhere
         assert "changedwhileitwasbeinguploaded(a.bin).Volumesharedwasnotupdated" in output
+        # on a line of its own, and not at the end of the progress line
+        assert "\nJig failed: " in result.output
 
     @pytest.mark.respx(base_url=base_url, assert_all_called=False)
     def test_update_of_a_volume_that_does_not_exist(

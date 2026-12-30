@@ -207,6 +207,9 @@ class Uploader:
                 await asyncio.gather(*tasks, return_exceptions=True)
                 self.spinner_running = False
                 await spinner_task
+                # The progress line is rewritten in place and has no line break of its own. What is printed
+                # after it, the outcome or the error that ended the upload, starts on a line of its own
+                print()  # noqa: T201
 
         # Each file was as it was at the start when it was read. If the directory is still what it was
         # then, what was uploaded is the directory as it is now, and not a mix of two states of it
@@ -226,7 +229,7 @@ class Uploader:
             )
 
         elapsed_time = time.time() - self.start_time
-        rich_print(f"\n\N{CHECK MARK} Upload completed in {elapsed_time:.1f} seconds")
+        rich_print(f"\N{CHECK MARK} Upload completed in {elapsed_time:.1f} seconds")
 
     def check_unchanged(self, file_path: Path) -> None:
         """Fail the upload if a file is not as it was when the upload started.
