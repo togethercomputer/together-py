@@ -141,5 +141,7 @@ typing-extensions==4.16.0
 typing-inspection==0.4.2
     # via pydantic
 websockets==15.0.1
+xxhash==4.1.0
+    # via together
 yarl==1.25.1
     # via aiohttp
