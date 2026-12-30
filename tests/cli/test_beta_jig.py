@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import os
 import json
+import time
 import asyncio
+import threading
 import subprocess
 from types import SimpleNamespace
 from typing import Any, cast
@@ -187,6 +189,59 @@ async def test_uploads_carry_the_hash_of_their_content(respx_mock: MockRouter, t
         "parts_count": 1,
         "content_hash": content_hash(tmp_path / "weights.bin"),
     }
+
+
+def test_a_failed_upload_stops_the_files_that_are_being_hashed(tmp_path: Path) -> None:
+    (tmp_path / "weights.bin").write_bytes(b"weights")
+    (tmp_path / "broken.bin").write_bytes(b"broken")
+    hashing, stopped = threading.Event(), threading.Event()
+
+    def hash_slowly(path: Path, stop: threading.Event) -> str:
+        if path.name == "broken.bin":
+            hashing.wait(timeout=5)
+            raise OSError("broken.bin cannot be read")
+        # stands in for the minutes that a large file is hashed for
+        hashing.set()
+        if stop.wait(timeout=30):
+            stopped.set()
+        return "xxh3-128:00"
+
+    with patch.object(_uploader_mod, "content_hash", hash_slowly), patch.object(Uploader, "multipart_threshold", 1):
+        with Together(base_url=base_url, api_key="test-key") as client:
+            started = time.monotonic()
+            with pytest.raises(OSError, match="broken.bin cannot be read"):
+                # as the CLI runs an upload: an event loop does not close before its threads are done
+                asyncio.run(Uploader(client).upload_files(tmp_path, "vol/1"))
+
+    # the error is not held back until the other file is hashed
+    assert time.monotonic() - started < 5
+    assert stopped.is_set()
+
+    # content_hash is what ends, once it is told to stop
+    stop = threading.Event()
+    assert content_hash(tmp_path / "weights.bin", stop) == content_hash(tmp_path / "weights.bin")
+    stop.set()
+    with pytest.raises(RuntimeError, match="Stopped hashing"):
+        content_hash(tmp_path / "weights.bin", stop)
+
+
+async def test_progress_says_when_a_file_is_hashed_and_when_it_is_copied(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "weights.bin").write_bytes(b"weights")
+    progress: list[str] = []
+
+    async def copy(_stored_at: str, _remote_path: str) -> None:
+        progress.append(capsys.readouterr().out)
+
+    stored = {content_hash(tmp_path / "weights.bin"): "vol/0/weights.bin"}
+    with patch.object(Uploader, "multipart_threshold", 1), Together(base_url=base_url, api_key="test-key") as client:
+        await Uploader(client, stored, copy).upload_files(tmp_path, "vol/1")
+
+    # neither moves the count of bytes, and both take minutes for a large file
+    assert "vol/1/weights.bin (hashing)" in progress[0]
+    assert "vol/1/weights.bin (copying in storage)" in progress[0]
+    assert "(1/1 files)" in capsys.readouterr().out
 
 
 @pytest.mark.respx(base_url=base_url, assert_all_called=False)

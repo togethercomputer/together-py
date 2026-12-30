@@ -7,6 +7,7 @@ import sys
 import time
 import asyncio
 import itertools
+import threading
 from typing import Any, Mapping, Callable, Awaitable
 from pathlib import Path
 
@@ -47,11 +48,17 @@ def local_files(source_path: Path) -> dict[str, Path]:
     return {path.relative_to(source_path).as_posix(): path for path in source_path.rglob("*") if path.is_file()}
 
 
-def content_hash(path: Path) -> str:
-    """The hash that a file is uploaded with, by which a later upload can tell that storage already has its content."""
+def content_hash(path: Path, stop: threading.Event | None = None) -> str:
+    """The hash that a file is uploaded with, by which a later upload can tell that storage already has its content.
+
+    Hashing a large file takes minutes, and the thread it runs in cannot be cancelled: it ends with an error
+    once stop is set.
+    """
     digest, buffer = xxhash.xxh3_128(), memoryview(bytearray(1024 * 1024))
     with open(path, "rb", buffering=0) as f:
         while size := f.readinto(buffer):
+            if stop is not None and stop.is_set():
+                raise RuntimeError(f"Stopped hashing {path}")
             digest.update(buffer[:size])
     return f"xxh3-128:{digest.hexdigest()}"
 
@@ -99,6 +106,8 @@ class Uploader:
         self.memory_semaphore: asyncio.Semaphore
         self.progress_lock: asyncio.Lock
         self.http_client: httpx.AsyncClient
+        # set when the upload ends, for the threads that are hashing files
+        self.stopped = threading.Event()
 
     def update_progress(self) -> None:
         spinner = next(self.spinner_iter)
@@ -166,10 +175,16 @@ class Uploader:
         self.total_files = len(files_to_upload)
         spinner_task = asyncio.create_task(self.spinner_updater())
         async with httpx.AsyncClient(timeout=300.0) as self.http_client:
+            tasks = [asyncio.create_task(self.upload_file_with_retry(fp, rp, fs)) for fp, rp, fs in files_to_upload]
             try:
-                tasks = [self.upload_file_with_retry(fp, rp, fs) for fp, rp, fs in files_to_upload]
                 await asyncio.gather(*tasks)
             finally:
+                # When a file fails, or the upload is cancelled, the other files stop at once. The error is
+                # not held back until the files that are being hashed are done, which can take minutes
+                self.stopped.set()
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
                 self.spinner_running = False
                 await spinner_task
 
@@ -184,7 +199,8 @@ class Uploader:
             # hash it, which happens while other files upload, and then to upload it. Only a file that
             # storage does not have is read the second time.
             async with self.hash_semaphore:
-                file_hash = await asyncio.to_thread(content_hash, file_path)
+                await self.increment_progress(0, f"{remote_path} (hashing)")
+                file_hash = await asyncio.to_thread(content_hash, file_path, self.stopped)
             if file_hash in self.stored:
                 await self._copy(self.stored[file_hash], remote_path, file_size)
                 return
@@ -217,6 +233,7 @@ class Uploader:
     async def _copy(self, stored_at: str, remote_path: str, file_size: int) -> None:
         """Have storage copy the content it has at stored_at to remote_path, in place of an upload of the file"""
         assert self.copy is not None
+        await self.increment_progress(0, f"{remote_path} (copying in storage)")
         await self.copy(stored_at, remote_path)
         await self.increment_progress(file_size, remote_path, file_complete=True)
 
