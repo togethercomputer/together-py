@@ -787,8 +787,24 @@ class TestBetaJigVolumes:
         assert result.exit_code == 0
 
     @pytest.mark.respx(base_url=base_url, assert_all_called=False)
-    def test_update_fails_when_a_copy_fails(
-        self, respx_mock: MockRouter, tmp_path: Path, cli_runner: CliRunner
+    @pytest.mark.parametrize(
+        "copy_statuses, updated",
+        [
+            ([200], True),
+            # a copy that fails is tried once more
+            ([500, 200], True),
+            ([500, 500], False),
+            # unless trying again cannot help
+            ([404], False),
+        ],
+    )
+    def test_update_tries_a_failed_copy_once_more(
+        self,
+        respx_mock: MockRouter,
+        tmp_path: Path,
+        cli_runner: CliRunner,
+        copy_statuses: list[int],
+        updated: bool,
     ) -> None:
         _write_jig_project(tmp_path)
         src = tmp_path / "newsrc"
@@ -800,20 +816,22 @@ class TestBetaJigVolumes:
         respx_mock.get("/v1/deployments/storage/volumes/shared").mock(
             return_value=httpx.Response(200, json=_volume_api_body("shared", current_version=3, content=content))
         )
-        copy_r = respx_mock.post("/v1/storage/copy").mock(return_value=httpx.Response(404, json={}))
+        copy_r = respx_mock.post("/v1/storage/copy").mock(
+            side_effect=[httpx.Response(status, json={}) for status in copy_statuses]
+        )
         patch_r = respx_mock.patch("/v1/deployments/storage/volumes/shared").mock(
             return_value=httpx.Response(200, json=_volume_api_body("shared", current_version=4))
         )
 
-        with _chdir(tmp_path):
+        with patch("together._base_client.BaseClient._calculate_retry_timeout", return_value=0), _chdir(tmp_path):
             result = cli_runner.invoke(
                 ["beta", "jig", "volumes", "update", "--name", "shared", "--source", str(src)],
             )
 
+        assert copy_r.call_count == len(copy_statuses)
         # a file that cannot be put in the new version fails the update
-        assert copy_r.called
-        assert not patch_r.called
-        assert result.exit_code == 1
+        assert patch_r.called == updated
+        assert result.exit_code == (0 if updated else 1)
 
     @pytest.mark.respx(base_url=base_url, assert_all_called=False)
     @pytest.mark.parametrize("status", ["pending", "syncing"])

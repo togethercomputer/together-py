@@ -73,10 +73,12 @@ BUILDX_OUTPUT_OPTS = "compression=zstd,compression-level=3,force-compression=tru
 BUILDX_CACHE_KEEP_SIZE = "50GB"
 BUILDX_CACHE_MIN_FREE_BYTES = 50 * 1024**3
 
-# Server-side copies of the files a volume update does not have to upload: how many run at once, and
-# how long one may take (seconds; a large file can outlast the default request timeout)
+# Server-side copies of the files a volume update does not have to upload: how many run at once, how
+# long one may take (seconds; the copy of a large file takes minutes) and how often a failed one is
+# tried again
 _COPY_CONCURRENCY = 8
 _COPY_TIMEOUT = 600
+_COPY_RETRIES = 1
 
 _TRACK_POLL_INTERVAL = 3
 _TRACK_TIMEOUT = 600
@@ -1700,7 +1702,7 @@ async def _copy_and_upload(jig: Jig, volume: Volume, source: Path, remote_prefix
                     "/v1/storage/copy",
                     body={"source": by_hash[content_hash], "destination": remote_path},
                     cast_to=httpx.Response,
-                    options={"timeout": _COPY_TIMEOUT},
+                    options={"timeout": _COPY_TIMEOUT, "max_retries": _COPY_RETRIES},
                 )
             already_stored.append(remote_path)
             return True
