@@ -417,26 +417,28 @@ def _check_parquet(
         table = parquet.read_table(str(file), memory_map=True)  # type: ignore[reportUnknownMemberType]
         _notify_check_progress(progress_callback, total_bytes, total_bytes, "parquet")
     except ArrowInvalid:
-        report_dict["load_parquet"] = (
-            f"An exception has occurred when loading the Parquet file {file}. Please check the file for corruption. "
-            f"Exception trace:\n{format_exc()}"
+        report_dict["message"] = (
+            f"An exception has occurred when loading the Parquet file {file}. Please check the file for corruption."
         )
+        report_dict["load_parquet"] = f"{report_dict['message']} Exception trace:\n{format_exc()}"
         report_dict["is_check_passed"] = False
         return report_dict
 
     column_names = table.schema.names
     if "input_ids" not in column_names:
-        report_dict["load_parquet"] = f"Parquet file {file} does not contain the `input_ids` column."
+        report_dict["message"] = f"Parquet file {file} does not contain the `input_ids` column."
+        report_dict["load_parquet"] = report_dict["message"]
         report_dict["is_check_passed"] = False
         return report_dict
 
     # Don't check for eval
     for column_name in column_names:
         if column_name not in PARQUET_EXPECTED_COLUMNS:
-            report_dict["load_parquet"] = (
+            report_dict["message"] = (
                 f"Parquet file {file} contains an unexpected column {column_name}. "
                 f"Only columns {PARQUET_EXPECTED_COLUMNS} are supported."
             )
+            report_dict["load_parquet"] = report_dict["message"]
             report_dict["is_check_passed"] = False
             return report_dict
 

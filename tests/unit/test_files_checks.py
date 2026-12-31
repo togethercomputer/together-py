@@ -567,6 +567,31 @@ def test_check_parquet_reports_progress_callback(tmp_path: Path) -> None:
     assert parquet_events[-1].processed_bytes == parquet_events[-1].total_bytes == file.stat().st_size
 
 
+@pytest.mark.parametrize(
+    ("columns", "expected"),
+    [
+        ({}, "corruption"),
+        ({"labels": [[1]]}, "`input_ids`"),
+        ({"input_ids": [[1]], "extra": [1]}, "unexpected column extra"),
+    ],
+)
+def test_check_parquet_failure_sets_message(tmp_path: Path, columns: Dict[str, List[Any]], expected: str) -> None:
+    pa = pytest.importorskip("pyarrow")
+    parquet = pytest.importorskip("pyarrow.parquet")
+
+    file = tmp_path / "invalid.parquet"
+    if columns:
+        parquet.write_table(pa.table(columns), file)
+    else:
+        file.write_bytes(b"not a parquet file")
+
+    report = check_file(file)
+
+    assert not report["is_check_passed"]
+    assert expected in report["message"]
+    assert expected in report["load_parquet"]
+
+
 def test_check_file_rejects_oversized_parquet_before_format_checks(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
