@@ -593,8 +593,9 @@ class DownloadManager(SyncAPIResource):
 
                 while bytes_downloaded < file_size:
                     try:
-                        # If this is a retry, close the previous response and create a new one with Range header
-                        if bytes_downloaded > 0:
+                        # A failed stream can't be read again, so request the file again on every retry,
+                        # even if no chunk arrived. Resume with a Range header if some did.
+                        if retry_count > 0:
                             response.close()
 
                             log.info(f"Resuming download from byte {bytes_downloaded}")
@@ -603,7 +604,7 @@ class DownloadManager(SyncAPIResource):
                                 cast_to=httpx.Response,
                                 stream=True,
                                 options=RequestOptions(
-                                    headers={"Range": f"bytes={bytes_downloaded}-"},
+                                    headers={"Range": f"bytes={bytes_downloaded}-"} if bytes_downloaded else {},
                                 ),
                             )
 
@@ -756,8 +757,9 @@ class AsyncDownloadManager(AsyncAPIResource):
 
                 while bytes_downloaded < file_size:
                     try:
-                        # If this is a retry, close the previous response and create a new one with Range header
-                        if bytes_downloaded > 0:
+                        # A failed stream can't be read again, so request the file again on every retry,
+                        # even if no chunk arrived. Resume with a Range header if some did.
+                        if retry_count > 0:
                             await response.aclose()
 
                             log.info(f"Resuming download from byte {bytes_downloaded}")
@@ -766,7 +768,7 @@ class AsyncDownloadManager(AsyncAPIResource):
                                 cast_to=httpx.Response,
                                 stream=True,
                                 options=RequestOptions(
-                                    headers={"Range": f"bytes={bytes_downloaded}-"},
+                                    headers={"Range": f"bytes={bytes_downloaded}-"} if bytes_downloaded else {},
                                 ),
                             )
 
